@@ -241,10 +241,10 @@ var SyncSources = []string{model.OriginHuggingFace, model.OriginOllama, model.Or
 	model.OriginNGC, model.OriginKaggle}
 
 // DefaultSyncSources are the sources the catalog sync runs when
-// AIAPP_CATALOG_SYNC_SOURCES is not set, in order. docker-model-runner, ngc
-// and kaggle are left out because no runtime profile serves their artifacts
-// yet; setting the variable turns them on.
-var DefaultSyncSources = []string{model.OriginHuggingFace, model.OriginOllama}
+// AIAPP_CATALOG_SYNC_SOURCES is not set, in order. ngc and kaggle are left
+// out because no runtime profile serves their artifacts yet; setting the
+// variable turns them on.
+var DefaultSyncSources = []string{model.OriginHuggingFace, model.OriginOllama, model.OriginDockerModelRunner}
 
 // ArchiveConfig holds the deployment/control archive location.
 type ArchiveConfig struct {

@@ -324,8 +324,8 @@ func TestCatalogSyncDefaultsAndOverrides(t *testing.T) {
 	}
 	got := cfg.CatalogSync
 	if !got.Enabled || got.Interval != 24*time.Hour || got.Limit != 100 ||
-		strings.Join(got.Sources, ",") != "huggingface,ollama" {
-		t.Errorf("catalog sync = %+v, want on, 24h, 100, huggingface and ollama by default", got)
+		strings.Join(got.Sources, ",") != "huggingface,ollama,docker-model-runner" {
+		t.Errorf("catalog sync = %+v, want on, 24h, 100, huggingface, ollama and docker-model-runner by default", got)
 	}
 
 	t.Setenv("AIAPP_CATALOG_SYNC_ENABLED", "false")
