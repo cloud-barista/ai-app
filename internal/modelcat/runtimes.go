@@ -14,10 +14,23 @@ var ErrRuntimeNotFound = errors.New("runtime profile not found")
 //
 // The image tags are pinned releases that were confirmed on Docker Hub
 // (vllm/vllm-openai:v0.32.0 pushed 2026-10-18, ollama/ollama:0.40.13 pushed
-// 2026-10-29). A floating tag would make the same deployment request start a
-// different runtime on a different day.
+// 2026-10-29, docker/model-runner:v1.2.11 pushed 2026-11-27). A floating tag
+// would make the same deployment request start a different runtime on a
+// different day.
+//
+// docker/model-runner:v1.2.11 is the CPU image; it serves the OpenAI
+// compatible API of its llama.cpp backend under /engines/v1 and answers 200
+// on / once it is up.
 func builtinRuntimes() []model.RuntimeProfile {
 	return []model.RuntimeProfile{
+		{
+			ID:          model.RuntimeDockerModelRunner,
+			Image:       "docker/model-runner:v1.2.11",
+			Formats:     []string{model.FormatGGUF},
+			Port:        12434,
+			HealthPath:  "/",
+			APIBasePath: "/engines/v1",
+		},
 		{
 			ID:          model.RuntimeOllama,
 			Image:       "ollama/ollama:0.40.13",

@@ -15,8 +15,8 @@ import (
 // published in.
 const dmrNamespace = "ai"
 
-// Artifact formats a Docker Model Runner tag names that the built-in
-// runtimes do not load.
+// Artifact formats a Docker Model Runner tag names that the
+// docker-model-runner profile does not load.
 const (
 	formatSafetensors = "safetensors"
 	formatMLX         = "mlx"
@@ -113,6 +113,12 @@ func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Option
 		if format == "" {
 			continue
 		}
+		// Only a GGUF tag is deployable: the docker-model-runner profile is
+		// the llama.cpp image, which loads neither safetensors nor MLX.
+		runtimes := []model.RuntimeCompat{}
+		if format == model.FormatGGUF {
+			runtimes = append(runtimes, model.RuntimeCompat{RuntimeID: model.RuntimeDockerModelRunner})
+		}
 		arts = append(arts, model.Artifact{
 			ID:        artifactID(t.Name, seen),
 			Source:    model.OriginDockerModelRunner,
@@ -120,7 +126,7 @@ func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Option
 			Format:    format,
 			Precision: precision,
 			SizeGiB:   gib(t.FullSize),
-			Runtimes:  []model.RuntimeCompat{},
+			Runtimes:  runtimes,
 		})
 	}
 	if len(arts) == 0 {

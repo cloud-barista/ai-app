@@ -48,8 +48,12 @@ func TestDockerModelRunnerFetch(t *testing.T) {
 	var arts []art
 	for _, a := range smol.Artifacts {
 		arts = append(arts, art{a.ID, a.Ref, a.Format, a.Precision})
-		if a.Source != "docker-model-runner" || len(a.Runtimes) != 0 || a.SizeGiB <= 0 {
+		if a.Source != "docker-model-runner" || a.SizeGiB <= 0 {
 			t.Errorf("artifact %+v", a)
+		}
+		// Only a GGUF tag runs on the docker-model-runner profile.
+		if runs := a.SupportsRuntime(model.RuntimeDockerModelRunner); runs != (a.Format == "gguf") || len(a.Runtimes) > 1 {
+			t.Errorf("artifact %s (%s) runtimes = %+v", a.ID, a.Format, a.Runtimes)
 		}
 	}
 	// "latest" and "360m" name no format and are skipped. 360M-Q4_K_M and

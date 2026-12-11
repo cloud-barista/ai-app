@@ -161,7 +161,7 @@ func TestModelRecommendationWithFake(t *testing.T) {
 		resp.Candidates[0].ArtifactID != "hf-bf16" || resp.Candidates[0].RuntimeID != model.RuntimeVLLM {
 		t.Fatalf("candidates = %+v, want qwen3-embedding-0.6b/hf-bf16/vllm", resp.Candidates)
 	}
-	if resp.Candidates[0].Reason != "read 3 models and 2 runtimes" {
+	if resp.Candidates[0].Reason != "read 3 models and 3 runtimes" {
 		t.Errorf("reason = %q, want the fake to have read the seeded catalog", resp.Candidates[0].Reason)
 	}
 

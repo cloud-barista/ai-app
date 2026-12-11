@@ -202,7 +202,7 @@ func TestRuntimeProfileRoutes(t *testing.T) {
 
 	rec := do(s, http.MethodGet, "/aiapp/runtimes", "")
 	var resp model.RuntimeProfileListResp
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Runtimes) != 2 {
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Runtimes) != 3 {
 		t.Errorf("GET /runtimes = %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := do(s, http.MethodGet, "/aiapp/runtimes/vllm", ""); rec.Code != http.StatusOK {

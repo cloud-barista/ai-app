@@ -351,3 +351,63 @@ func TestRenderRefusesAnAPIKeyItCannotGive(t *testing.T) {
 		t.Errorf("vllm with %s in env: error = %v, want ErrInvalidOption", APIKeyEnv, err)
 	}
 }
+
+// dmrArtifact is a Docker Model Runner artifact as the catalog sync writes
+// it; the seed holds none.
+func dmrArtifact() (*model.Model, *model.Artifact) {
+	m := &model.Model{
+		ID: "dmr-smollm2", Name: "smollm2", Origin: model.OriginDockerModelRunner,
+		Artifacts: []model.Artifact{{
+			ID: "360m-q4_k_m", Source: model.OriginDockerModelRunner, Ref: "ai/smollm2:360M-Q4_K_M",
+			Format: model.FormatGGUF, Precision: "Q4_K_M",
+			Runtimes: []model.RuntimeCompat{{RuntimeID: model.RuntimeDockerModelRunner}},
+		}},
+	}
+	return m, &m.Artifacts[0]
+}
+
+func TestRenderDockerModelRunner(t *testing.T) {
+	m, a := dmrArtifact()
+	rendered, err := Render(m, a, engineOf(t, model.RuntimeDockerModelRunner), Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, want := range []string{
+		`image: "docker/model-runner:v1.2.11"`, `"12434:12434"`, "condition: service_healthy",
+		`"MODEL_REF": "ai/smollm2:360M-Q4_K_M"`, "http://engine:12434/models/create", "models:/models",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered file lacks %q\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "driver: nvidia") {
+		t.Errorf("rendered file reserves a GPU\n%s", rendered)
+	}
+	services := CompletionServices(model.RuntimeDockerModelRunner)
+	if len(services) == 0 {
+		t.Fatal("docker-model-runner has no completion service; the pull would not be waited for")
+	}
+	for _, name := range services {
+		if !strings.Contains(rendered, "\n  "+name+":\n") {
+			t.Errorf("service %q is not in the rendered file", name)
+		}
+	}
+	dockerComposeConfig(t, rendered)
+}
+
+func TestRenderDockerModelRunnerRefusesWhatItCannotGive(t *testing.T) {
+	m, a := dmrArtifact()
+	engine := engineOf(t, model.RuntimeDockerModelRunner)
+	for name, opts := range map[string]Options{
+		"gpu":    {GPU: true},
+		"args":   {Args: []string{"--ctx-size", "4096"}},
+		"apiKey": {APIKey: "0123456789abcdef"},
+	} {
+		if _, err := Render(m, a, engine, opts); !errors.Is(err, ErrInvalidOption) {
+			t.Errorf("%s: error = %v, want ErrInvalidOption", name, err)
+		}
+	}
+	if got := GPUCheckFor(model.RuntimeDockerModelRunner); got != nil {
+		t.Errorf("gpu check = %+v, want none", got)
+	}
+}

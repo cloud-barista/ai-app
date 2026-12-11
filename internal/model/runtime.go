@@ -6,13 +6,17 @@ import "slices"
 const (
 	RuntimeVLLM   = "vllm"
 	RuntimeOllama = "ollama"
+	// RuntimeDockerModelRunner is Docker Model Runner, run from its image
+	// without the docker model CLI plugin.
+	RuntimeDockerModelRunner = "docker-model-runner"
 )
 
 // Artifact formats the built-in runtime profiles load.
 const (
 	// FormatHF is a Hugging Face repository of safetensors weights.
 	FormatHF = "hf"
-	// FormatGGUF is a GGUF file, as Ollama and llama.cpp load it.
+	// FormatGGUF is a GGUF file, as Ollama, Docker Model Runner and
+	// llama.cpp load it.
 	FormatGGUF = "gguf"
 )
 
