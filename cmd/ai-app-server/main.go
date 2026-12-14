@@ -26,6 +26,7 @@ import (
 	"github.com/ish-hcc/ai-agent-proto/internal/config"
 	"github.com/ish-hcc/ai-agent-proto/internal/modelcat"
 	"github.com/ish-hcc/ai-agent-proto/internal/nodedeploy"
+	"github.com/ish-hcc/ai-agent-proto/internal/openbao"
 	"github.com/ish-hcc/ai-agent-proto/internal/recommend"
 	"github.com/ish-hcc/ai-agent-proto/internal/rest"
 	"github.com/ish-hcc/ai-agent-proto/internal/semaphore"
@@ -91,7 +92,22 @@ func main() {
 	defer stopSync()
 	var syncRunner *catalogsync.Runner
 	if cfg.CatalogSync.Enabled {
-		syncSources, err := sources.New(cfg.CatalogSync.Sources)
+		var sourceOptions []sources.Option
+		if cfg.OpenBao.Token != "" {
+			bao := openbao.New(cfg.OpenBao.Addr, cfg.OpenBao.Token)
+			sourceOptions = append(sourceOptions, sources.WithDockerHubCredentials(
+				func(ctx context.Context) (string, string, error) {
+					secret, err := bao.ReadKV(ctx, openbao.DockerHubPath)
+					if err != nil {
+						return "", "", err
+					}
+					return secret["username"], secret["token"], nil
+				}))
+			log.Info().Str("openbao", cfg.OpenBao.Addr).Msg("Catalog sync reads the Docker Hub credentials from OpenBao")
+		} else {
+			log.Info().Msg("VAULT_TOKEN is not set: catalog sync reads Docker Hub anonymously, which stops at 100 repositories")
+		}
+		syncSources, err := sources.New(cfg.CatalogSync.Sources, sourceOptions...)
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to set up catalog sync sources")
 			os.Exit(1)

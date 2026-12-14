@@ -50,9 +50,26 @@ func Names() []string {
 		model.OriginNGC, model.OriginKaggle}
 }
 
+// Option changes how New builds the sources.
+type Option func(*settings)
+
+type settings struct {
+	dockerHub DockerHubCredentials
+}
+
+// WithDockerHubCredentials makes the docker-model-runner source log in to
+// Docker Hub with what fn returns before it lists.
+func WithDockerHubCredentials(fn DockerHubCredentials) Option {
+	return func(s *settings) { s.dockerHub = fn }
+}
+
 // New returns the sources named by origin, in the order given. An unknown
 // or repeated name is an error.
-func New(names []string) ([]catalogsync.Source, error) {
+func New(names []string, options ...Option) ([]catalogsync.Source, error) {
+	var set settings
+	for _, o := range options {
+		o(&set)
+	}
 	out := make([]catalogsync.Source, 0, len(names))
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -66,7 +83,9 @@ func New(names []string) ([]catalogsync.Source, error) {
 		case model.OriginOllama:
 			out = append(out, NewOllama())
 		case model.OriginDockerModelRunner:
-			out = append(out, NewDockerModelRunner())
+			dmr := NewDockerModelRunner()
+			dmr.Credentials = set.dockerHub
+			out = append(out, dmr)
 		case model.OriginNGC:
 			out = append(out, NewNGC())
 		case model.OriginKaggle:
@@ -80,10 +99,16 @@ func New(names []string) ([]catalogsync.Source, error) {
 
 // getJSON GETs url and decodes a 200 response into out.
 func getJSON(ctx context.Context, opt catalogsync.Options, url, accept string, out any) error {
+	return getJSONAs(ctx, opt, url, accept, "", out)
+}
+
+// getJSONAs is getJSON with bearer, when not empty, sent as the
+// Authorization header.
+func getJSONAs(ctx context.Context, opt catalogsync.Options, url, accept, bearer string, out any) error {
 	if accept == "" {
 		accept = "application/json"
 	}
-	body, err := getBody(ctx, opt, url, accept)
+	body, err := getBodyAs(ctx, opt, url, accept, bearer)
 	if err != nil {
 		return err
 	}
@@ -95,12 +120,21 @@ func getJSON(ctx context.Context, opt catalogsync.Options, url, accept string, o
 
 // getBody GETs url and returns a 200 response body, at most maxBody bytes.
 func getBody(ctx context.Context, opt catalogsync.Options, url, accept string) ([]byte, error) {
+	return getBodyAs(ctx, opt, url, accept, "")
+}
+
+// getBodyAs is getBody with bearer, when not empty, sent as the
+// Authorization header.
+func getBodyAs(ctx context.Context, opt catalogsync.Options, url, accept, bearer string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", accept)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
 	resp, err := opt.HTTPClient().Do(req)
 	if err != nil {
 		return nil, err

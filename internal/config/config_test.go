@@ -358,3 +358,27 @@ func TestCatalogSyncDefaultsAndOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenBaoDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("VAULT_ADDR", "")
+	t.Setenv("VAULT_TOKEN", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OpenBao.Addr != DefaultOpenBaoAddr || cfg.OpenBao.Token != "" {
+		t.Errorf("OpenBao address %q, token set %v; want the default address and no token",
+			cfg.OpenBao.Addr, cfg.OpenBao.Token != "")
+	}
+
+	token := "t-" + rand.Text()
+	t.Setenv("VAULT_ADDR", " http://openbao:8200/ ")
+	t.Setenv("VAULT_TOKEN", token+"\n")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OpenBao.Addr != "http://openbao:8200" || cfg.OpenBao.Token != token {
+		t.Errorf("OpenBao address %q, token kept %v", cfg.OpenBao.Addr, cfg.OpenBao.Token == token)
+	}
+}
