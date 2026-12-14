@@ -424,6 +424,8 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_CATALOG_SYNC_INTERVAL` | `24h` | App | Sync interval. With no source reachable it retries after 5m, 15m, 1h |
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | Comma separated: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. The last two are off by default because no runtime serves them yet. Models of a source left out are deleted at the end of each run (never `seed` or `manual` ones) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | Models per source (per task for Hugging Face) |
+| `VAULT_TOKEN` | | App | Token the catalog sync reads the Docker Hub account with from OpenBao (`secret/aiapp/dockerhub`), so that it lists Docker Model Runner models past the 100 repositories Docker Hub shows an anonymous caller. Written to `.env` by `init/openbao/openbao-init.sh`; see [init/README.md](init/README.md). Empty, or with OpenBao sealed or holding no account, the listing is anonymous |
+| `VAULT_ADDR` | `http://127.0.0.1:8201` | App | OpenBao address. Compose sets it to its own `openbao` service |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | Uploaded applications, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | Upload size limit (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | Semaphore address without `/api`. Empty fails real deployments when they reach Semaphore |
@@ -452,7 +454,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_LLM_MODEL` | `claude-opus-5` | NL | Planning model |
 | `AIAPP_LLM_MAX_TOKENS` / `AIAPP_LLM_TIMEOUT` | `16000` / `5m` | NL | Limits per model call |
 
-`AIAPP_SEMAPHORE_PORT` (default `3001`) is used only by `docker-compose.yml` to publish Semaphore on the host.
+`AIAPP_SEMAPHORE_PORT` (default `3001`) is used only by `docker-compose.yml` to publish Semaphore on the host, and `AIAPP_OPENBAO_PORT` (default `8201`) to publish OpenBao on its loopback address for the init scripts.
 App = `ai-app-server`, Engine = `ai-automation-engine`, Rec = `mock-partner-recommender`, NL = `mock-partner-nl-agent`.
 
 </details>

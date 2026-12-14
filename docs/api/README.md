@@ -519,6 +519,9 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
   뒤에 먼저 다시 시도하고, 한 곳이라도 닿으면 원래 주기로 돌아갑니다.
 - 출처마다 받는 수의 상한은 `AIAPP_CATALOG_SYNC_LIMIT`(기본 100)입니다. 양을 줄이는 값이지 거르는 기준이 아닙니다. 끄려면
   `AIAPP_CATALOG_SYNC_ENABLED=false` 입니다.
+- `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다. OpenBao 에
+  Docker Hub 계정을 넣어 두면([init/README.md](../../init/README.md)) 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai` 네임스페이스의 저장소를 전부 읽습니다. 계정을
+  읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
 
 `GET /aiapp/catalog/sync` 응답 예(줄임). 앞서 켜 두었던 `kaggle` 을 설정에서 뺀 뒤의 첫 회차입니다:
 

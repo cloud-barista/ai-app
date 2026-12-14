@@ -400,6 +400,8 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_CATALOG_SYNC_INTERVAL` | `24h` | App | 수집 주기. 닿는 출처가 없으면 5분, 15분, 1시간 뒤 먼저 다시 시도 |
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | 쉼표로 나눈 출처: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. 뒤의 둘은 띄울 런타임이 아직 없어 기본으로 꺼 둠. 빠진 출처의 모델은 수집이 끝날 때마다 지움(`seed`, `manual` 은 지우지 않음) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | 출처마다(HF 는 태스크마다) 받는 모델 수 |
+| `VAULT_TOKEN` | | App | 카탈로그 수집이 OpenBao(`secret/aiapp/dockerhub`)에서 Docker Hub 계정을 읽을 때 쓰는 토큰. 계정이 있으면 로그인해서, Docker Hub 가 로그인하지 않은 요청에 보여 주는 100개를 넘겨 Docker Model Runner 모델을 읽음. `init/openbao/openbao-init.sh` 가 `.env` 에 적음. [init/README.md](init/README.md) 참고. 비어 있거나 OpenBao 가 봉인됐거나 계정이 없으면 로그인 없이 읽음 |
+| `VAULT_ADDR` | `http://127.0.0.1:8201` | App | OpenBao 주소. compose 에서는 자기 `openbao` 서비스로 고정 |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | 업로드한 응용, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | 업로드 크기 상한 (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | `/api` 없는 Semaphore 주소. 비면 실제 배포가 Semaphore 단계에서 실패 |
@@ -428,7 +430,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_LLM_MODEL` | `claude-opus-5` | NL | 계획 모델 |
 | `AIAPP_LLM_MAX_TOKENS` / `AIAPP_LLM_TIMEOUT` | `16000` / `5m` | NL | 모델 호출 한 번의 상한 |
 
-`AIAPP_SEMAPHORE_PORT`(기본 `3001`)는 `docker-compose.yml` 이 Semaphore 를 호스트에 내놓는 데만 씁니다.
+`AIAPP_SEMAPHORE_PORT`(기본 `3001`)는 `docker-compose.yml` 이 Semaphore 를 호스트에 내놓는 데만 씁니다. `AIAPP_OPENBAO_PORT`(기본 `8201`)도 `docker-compose.yml` 이 OpenBao 를 초기화 스크립트용으로 호스트의 루프백 주소에 내놓는 데만 씁니다.
 App = `ai-app-server`, Engine = `ai-automation-engine`, Rec = `mock-partner-recommender`, NL = `mock-partner-nl-agent`.
 
 </details>
