@@ -106,9 +106,10 @@ fi
 
 echo -e "${YELLOW}[openbao-unseal]${NC} Unsealing..."
 
-UNSEAL_RESPONSE=$(curl -sf -X POST "${VAULT_ADDR}/v1/sys/unseal" \
+# The key is given on stdin: an argument would show in the process list.
+UNSEAL_RESPONSE=$(printf '{"key": "%s"}' "$UNSEAL_KEY" | curl -sf -X POST "${VAULT_ADDR}/v1/sys/unseal" \
     -H "Content-Type: application/json" \
-    -d "{\"key\": \"${UNSEAL_KEY}\"}")
+    -d @-)
 
 SEALED=$(echo "$UNSEAL_RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin).get('sealed', True))" 2>/dev/null || echo "true")
 

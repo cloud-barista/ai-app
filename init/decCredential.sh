@@ -31,6 +31,12 @@ if [ -f "$FILE_PATH" ]; then
     exit 0
 fi
 
+# Something that is not a file there would take the decrypted file inside it.
+if [ -e "$FILE_PATH" ]; then
+    echo -e "\n${RED}$FILE_PATH exists and is not a file. Move it away and retry.${NC}\n"
+    exit 1
+fi
+
 # Check if the encrypted file exists
 if [ ! -f "$ENCRYPTED_FILE" ]; then
     echo -e "\n${RED}The encrypted file does not exist: ${CYAN}$ENCRYPTED_FILE${NC}\n"
@@ -56,11 +62,18 @@ else
 fi
 
 # Decrypt the file to a temporary file, suppressing OpenSSL error messages
-DECRYPT_OUTPUT=$(umask 077; openssl enc -aes-256-cbc -d -pbkdf2 -in "$ENCRYPTED_FILE" -out "$TEMP_DECRYPTED_FILE" -pass pass:"$AIAPP_CRED_DECRYPT_KEY" 2>&1)
+# The key goes to openssl through the environment, not as an argument.
+export AIAPP_CRED_DECRYPT_KEY
+DECRYPT_OUTPUT=$(umask 077; openssl enc -aes-256-cbc -d -pbkdf2 -in "$ENCRYPTED_FILE" -out "$TEMP_DECRYPTED_FILE" -pass env:AIAPP_CRED_DECRYPT_KEY 2>&1)
 
 # Check if decryption was successful
 if [ $? -eq 0 ]; then
-    mv "$TEMP_DECRYPTED_FILE" "$FILE_PATH"
+    # The encrypted file is deleted only once the decrypted one is in place.
+    if ! mv "$TEMP_DECRYPTED_FILE" "$FILE_PATH" || [ ! -f "$FILE_PATH" ]; then
+        echo -e "\n${RED}Could not write $FILE_PATH. The encrypted file is kept.${NC}\n"
+        rm -f "$TEMP_DECRYPTED_FILE"
+        exit 1
+    fi
     rm "$ENCRYPTED_FILE"
     echo -e "\n${LGREEN}File successfully decrypted: ${CYAN}$FILE_PATH${NC}"
     echo -e "(Encrypted file deleted: $ENCRYPTED_FILE)\n"

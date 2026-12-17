@@ -84,7 +84,14 @@ else
         read -e OUTPUT_OPTION || { echo -e "\n${RED}No input. Encryption process aborted.${NC}\n"; exit 1; }
         case $OUTPUT_OPTION in
             s )
-                (umask 077; echo "$AIAPP_CRED_DECRYPT_KEY" > "$KEY_FILE")
+                # The original is deleted below, so a key that was not saved
+                # would leave an encrypted file nothing can open.
+                if ! (umask 077; echo "$AIAPP_CRED_DECRYPT_KEY" > "$KEY_FILE") || \
+                   [ "$(cat "$KEY_FILE" 2>/dev/null)" != "$AIAPP_CRED_DECRYPT_KEY" ]; then
+                    echo -e "\n${RED}Could not save the encryption key to: ${CYAN}$KEY_FILE${NC}"
+                    echo -e "${RED}Nothing was encrypted. The original file is kept.${NC}\n"
+                    exit 1
+                fi
                 echo -e "\n${LGREEN}The encryption key has been saved to: ${CYAN}$KEY_FILE${NC}"
                 echo -e "${RED}Warning: It is not recommended to use this temporary file continuously. Please manage the key securely and delete the file after use.${NC}"
                 break
@@ -105,12 +112,14 @@ else
     done
 fi
 
-# Encrypt the file
-(umask 077; openssl enc -aes-256-cbc -salt -pbkdf2 -in "$FILE_PATH" -out "$ENCRYPTED_FILE" -pass pass:"$AIAPP_CRED_DECRYPT_KEY")
+# Encrypt the file. The key goes to openssl through the environment: an
+# argument would show in the process list of every user of the machine.
+export AIAPP_CRED_DECRYPT_KEY
+(umask 077; openssl enc -aes-256-cbc -salt -pbkdf2 -in "$FILE_PATH" -out "$ENCRYPTED_FILE" -pass env:AIAPP_CRED_DECRYPT_KEY)
 
 if [ $? -eq 0 ]; then
     # Verify encryption by decrypting the file to a temporary file
-    (umask 077; openssl enc -aes-256-cbc -d -pbkdf2 -in "$ENCRYPTED_FILE" -out "$TEMP_DECRYPTED_FILE" -pass pass:"$AIAPP_CRED_DECRYPT_KEY")
+    (umask 077; openssl enc -aes-256-cbc -d -pbkdf2 -in "$ENCRYPTED_FILE" -out "$TEMP_DECRYPTED_FILE" -pass env:AIAPP_CRED_DECRYPT_KEY)
     if [ $? -eq 0 ] && cmp -s "$FILE_PATH" "$TEMP_DECRYPTED_FILE"; then
         rm "$TEMP_DECRYPTED_FILE"
         rm "$FILE_PATH"

@@ -57,11 +57,47 @@ set_env_var() {
     touch "$file"
     if grep -q "^${key}=" "$file"; then
         tmp=$(mktemp)
-        awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$file" > "$tmp"
+        # Shell builtins only: the value is a token, and an argument of awk
+        # or sed would show in the process list.
+        local line
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                "${key}="*) printf '%s=%s\n' "$key" "$value" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$file" > "$tmp"
         cat "$tmp" > "$file"
         rm -f "$tmp"
     else
         echo "${key}=${value}" >> "$file"
+    fi
+    # The file holds a token now, whatever mode it was created with.
+    chmod 600 "$file"
+}
+
+# vault_curl TOKEN CURL_ARGS... — curl with the token header read from stdin,
+# so that the token is not an argument in the process list.
+vault_curl() {
+    local token="$1"
+    shift
+    printf 'header = "X-Vault-Token: %s"\n' "$token" | curl -K - "$@"
+}
+
+# ensure_kv ROOT_TOKEN — enable the KV v2 engine at secret/ unless it is there.
+# Run on every call of this script, so that a first run cut short before this
+# step is completed by the next one.
+ensure_kv() {
+    local root_token="$1" mounts
+    echo -e "${YELLOW}[openbao-init]${NC} Verifying KV v2 secret engine at secret/..."
+    mounts=$(vault_curl "$root_token" -sf "${VAULT_ADDR}/v1/sys/mounts" 2>/dev/null || echo "{}")
+    if echo "$mounts" | grep -q '"secret/"'; then
+        echo -e "${GREEN}[openbao-init]${NC} KV v2 secret engine is available at secret/"
+    else
+        echo -e "${YELLOW}[openbao-init]${NC} Enabling KV v2 secret engine at secret/..."
+        vault_curl "$root_token" -sf -X POST "${VAULT_ADDR}/v1/sys/mounts/secret" \
+            -H "Content-Type: application/json" \
+            -d '{"type": "kv", "options": {"version": "2"}}' > /dev/null
+        echo -e "${GREEN}[openbao-init]${NC} KV v2 enabled at secret/"
     fi
 }
 
@@ -69,12 +105,10 @@ set_env_var() {
 # and put the token in .env as VAULT_TOKEN.
 issue_aiapp_token() {
     local root_token="$1" response token
-    curl -sf -X PUT "${VAULT_ADDR}/v1/sys/policies/acl/${AIAPP_POLICY_NAME}" \
-        -H "X-Vault-Token: ${root_token}" \
+    vault_curl "$root_token" -sf -X PUT "${VAULT_ADDR}/v1/sys/policies/acl/${AIAPP_POLICY_NAME}" \
         -H "Content-Type: application/json" \
         -d "{\"policy\": \"path \\\"${AIAPP_SECRET_PATH}\\\" { capabilities = [\\\"read\\\"] }\"}" > /dev/null
-    response=$(curl -sf -X POST "${VAULT_ADDR}/v1/auth/token/create" \
-        -H "X-Vault-Token: ${root_token}" \
+    response=$(vault_curl "$root_token" -sf -X POST "${VAULT_ADDR}/v1/auth/token/create" \
         -H "Content-Type: application/json" \
         -d "{\"policies\": [\"${AIAPP_POLICY_NAME}\"], \"no_parent\": true, \"display_name\": \"ai-app\"}")
     token=$(echo "$response" | python3 -c "import sys,json; print(json.load(sys.stdin)['auth']['client_token'])")
@@ -143,6 +177,7 @@ if [ "$INIT_STATUS" = "true" ]; then
         fi
         ROOT_TOKEN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_token"])' "$INIT_OUTPUT" 2>/dev/null || true)
         if [ -n "${ROOT_TOKEN:-}" ]; then
+            ensure_kv "$ROOT_TOKEN"
             issue_aiapp_token "$ROOT_TOKEN"
         fi
     else
@@ -155,25 +190,47 @@ fi
 
 # Initialize
 
+# OpenBao gives the unseal key and the root token once, in the answer to the
+# init call, and cannot be asked again. So the place they are saved in is
+# tried before the call, and curl writes the answer straight to a file there.
+INIT_TMP="${INIT_OUTPUT}.tmp"
+umask 077
+if ! mkdir -p "$(dirname "$INIT_OUTPUT")" || ! chmod 700 "$(dirname "$INIT_OUTPUT")" || ! : > "$INIT_TMP"; then
+    echo -e "${RED}Error: cannot write ${INIT_TMP}. OpenBao was not initialized.${NC}" >&2
+    exit 1
+fi
+
 echo -e "${YELLOW}[openbao-init]${NC} Initializing OpenBao (1 key share, threshold 1)..."
 
 # Initialize with 1 key share and threshold 1 for simplicity.
 # For production, increase key_shares and key_threshold.
-INIT_RESPONSE=$(curl -sf -X POST "${VAULT_ADDR}/v1/sys/init" \
+if ! curl -sf -X POST "${VAULT_ADDR}/v1/sys/init" \
     -H "Content-Type: application/json" \
-    -d '{"secret_shares": 1, "secret_threshold": 1}')
+    -d '{"secret_shares": 1, "secret_threshold": 1}' -o "$INIT_TMP"; then
+    echo -e "${RED}Error: Initialization failed${NC}" >&2
+    # An empty file means nothing was received. Anything else is kept: if
+    # OpenBao did initialize, it is the only copy of the keys.
+    if [ -s "$INIT_TMP" ]; then
+        echo -e "${RED}  What was received is kept in ${INIT_TMP}${NC}" >&2
+    else
+        rm -f "$INIT_TMP"
+    fi
+    exit 1
+fi
 
+INIT_RESPONSE=$(cat "$INIT_TMP")
 if [ -z "$INIT_RESPONSE" ]; then
     echo -e "${RED}Error: Initialization failed — empty response${NC}" >&2
+    rm -f "$INIT_TMP"
     exit 1
 fi
 
 # Save init response (contains unseal keys + root token)
-mkdir -p "$(dirname "$INIT_OUTPUT")"
-chmod 700 "$(dirname "$INIT_OUTPUT")"
-umask 077
-echo "$INIT_RESPONSE" | python3 -m json.tool > "$INIT_OUTPUT" 2>/dev/null \
-    || echo "$INIT_RESPONSE" > "$INIT_OUTPUT"
+if ! mv "$INIT_TMP" "$INIT_OUTPUT"; then
+    echo -e "${RED}Error: OpenBao is initialized, but ${INIT_OUTPUT} could not be written.${NC}" >&2
+    echo -e "${RED}  The unseal key and the root token are in ${INIT_TMP}. Move it to ${INIT_OUTPUT} and run this script again.${NC}" >&2
+    exit 1
+fi
 chmod 600 "$INIT_OUTPUT"
 
 # Extract values
@@ -191,9 +248,10 @@ echo -e "  ${YELLOW}⚠ IMPORTANT: Keep ${INIT_OUTPUT} safe — it contains your
 
 echo -e "${YELLOW}[openbao-init]${NC} Unsealing OpenBao..."
 
-UNSEAL_RESPONSE=$(curl -sf -X POST "${VAULT_ADDR}/v1/sys/unseal" \
+# The key is given on stdin: an argument would show in the process list.
+UNSEAL_RESPONSE=$(printf '{"key": "%s"}' "$UNSEAL_KEY" | curl -sf -X POST "${VAULT_ADDR}/v1/sys/unseal" \
     -H "Content-Type: application/json" \
-    -d "{\"key\": \"${UNSEAL_KEY}\"}")
+    -d @-)
 
 SEALED=$(echo "$UNSEAL_RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin).get('sealed', True))" 2>/dev/null || echo "true")
 
@@ -205,21 +263,7 @@ fi
 
 # Enable KV v2 secret engine
 
-echo -e "${YELLOW}[openbao-init]${NC} Verifying KV v2 secret engine at secret/..."
-
-# In persistent mode, the 'secret/' KV v2 mount is enabled by default.
-# Verify it exists.
-MOUNTS=$(curl -sf -H "X-Vault-Token: ${ROOT_TOKEN}" "${VAULT_ADDR}/v1/sys/mounts" 2>/dev/null || echo "{}")
-if echo "$MOUNTS" | grep -q '"secret/"'; then
-    echo -e "${GREEN}[openbao-init]${NC} KV v2 secret engine is available at secret/"
-else
-    echo -e "${YELLOW}[openbao-init]${NC} Enabling KV v2 secret engine at secret/..."
-    curl -sf -X POST "${VAULT_ADDR}/v1/sys/mounts/secret" \
-        -H "X-Vault-Token: ${ROOT_TOKEN}" \
-        -H "Content-Type: application/json" \
-        -d '{"type": "kv", "options": {"version": "2"}}' > /dev/null
-    echo -e "${GREEN}[openbao-init]${NC} KV v2 enabled at secret/"
-fi
+ensure_kv "$ROOT_TOKEN"
 
 # Read-only token for AI-App
 

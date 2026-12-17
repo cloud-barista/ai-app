@@ -121,10 +121,13 @@ def check_openbao_status():
 def decrypt_credentials(enc_file_path, key):
     """Decrypt credentials.yaml.enc using openssl. The plain text stays in memory."""
     try:
+        # The key goes through the environment: an argument would show in
+        # the process list of every user of the machine.
         result = subprocess.run(
-            ["openssl", "enc", "-aes-256-cbc", "-d", "-pbkdf2", "-in", enc_file_path, "-pass", f"pass:{key}"],
+            ["openssl", "enc", "-aes-256-cbc", "-d", "-pbkdf2", "-in", enc_file_path, "-pass", "env:AIAPP_CRED_OPENSSL_KEY"],
             capture_output=True,
             check=True,
+            env={**os.environ, "AIAPP_CRED_OPENSSL_KEY": key},
         )
         return result.stdout.decode("utf-8"), None
     except subprocess.CalledProcessError as e:

@@ -49,9 +49,15 @@ echo -e "Copying.. (if you don't want overwrite, type ${RED}[n] or [no]${NC}) ${
 cp -i ${CONF_PATH}/${TEMPLATE_FILE_NAME} ${CRED_PATH}/${CRED_FILE_NAME}
 chmod 600 ${CRED_PATH}/${CRED_FILE_NAME}
 echo -e "${NC}"
-echo -e "Current contents of ${CRED_PATH}/${RED}${CRED_FILE_NAME} ${PURPLE}"
-cat ${CRED_PATH}/${CRED_FILE_NAME}
-echo -e "${NC}"
+# Only the template is shown. A file that was kept may hold an account
+# already, which must not be printed.
+if cmp -s ${CONF_PATH}/${TEMPLATE_FILE_NAME} ${CRED_PATH}/${CRED_FILE_NAME}; then
+    echo -e "Current contents of ${CRED_PATH}/${RED}${CRED_FILE_NAME} ${PURPLE}"
+    cat ${CRED_PATH}/${CRED_FILE_NAME}
+    echo -e "${NC}"
+else
+    echo -e "${CRED_PATH}/${RED}${CRED_FILE_NAME}${NC} was kept as it is. Its contents are not shown."
+fi
 
 echo
 echo ==========================================================
