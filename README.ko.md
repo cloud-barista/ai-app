@@ -264,7 +264,7 @@ API 는 두 층이고 부르는 쪽이 다릅니다.
 
 | 분야 | 상태 |
 |---|---|
-| 런타임 | `vllm` (`vllm/vllm-openai:v0.32.0`, Hugging Face safetensors), `ollama` (`ollama/ollama:0.40.13`, GGUF), `docker-model-runner` (`docker/model-runner:v1.2.11`, Docker Hub `ai/` 의 GGUF, CPU 만, API 는 12434 포트의 `/engines/v1`) |
+| 런타임 | `vllm` (`vllm/vllm-openai:v0.32.0`, Hugging Face safetensors), `ollama` (`ollama/ollama:0.40.13`, GGUF), `docker-model-runner` (`docker/model-runner:v1.2.11`, `gpu` 를 켜면 `docker/model-runner:v1.2.11-cuda`, Docker Hub `ai/` 의 GGUF, API 는 12434 포트의 `/engines/v1`) |
 | 기본 모델 | `qwen3-embedding-0.6b` (임베딩), `qwen3-vl-8b` (이미지 입력 대화), `ministral-3-8b` (대화). 각각 필요한 런타임 인자가 들어 있음 |
 | 카탈로그 수집 | 기본은 Hugging Face, Ollama, Docker Model Runner. Docker Model Runner 는 GGUF 태그만 배포 가능. NGC, Kaggle 은 맞는 런타임이 아직 없어 기본으로 꺼 둠. 켜면 그 아티팩트는 `deployable: false` 로 목록에만 나오고 배포하면 `422`. 다시 끄면 다음 수집이 끝날 때 그 모델을 지움 |
 | 예시 응용 | Open WebUI `v0.12.4`, Langflow `1.13.0`, Dify `1.18.0` |

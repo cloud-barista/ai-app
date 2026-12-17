@@ -383,6 +383,21 @@ func TestRenderDockerModelRunner(t *testing.T) {
 	if strings.Contains(rendered, "driver: nvidia") {
 		t.Errorf("rendered file reserves a GPU\n%s", rendered)
 	}
+	// The volume is given to the runner user before the engine starts, at
+	// every deployment: a check of the top folder first would take a chown
+	// that was cut short for a finished one.
+	owner, _, _ := strings.Cut(rendered, "\n  engine:")
+	for _, want := range []string{
+		`image: "docker/model-runner:v1.2.11"`, `user: "0:0"`, "- models:/models",
+		"      - |\n        chown -R modelrunner:modelrunner /models\n",
+	} {
+		if !strings.Contains(owner, want) {
+			t.Errorf("the models-owner service lacks %q\n%s", want, rendered)
+		}
+	}
+	if !strings.Contains(rendered, "models-owner:\n        condition: service_completed_successfully") {
+		t.Errorf("the engine does not wait for the models-owner service\n%s", rendered)
+	}
 	services := CompletionServices(model.RuntimeDockerModelRunner)
 	if len(services) == 0 {
 		t.Fatal("docker-model-runner has no completion service; the pull would not be waited for")
@@ -399,7 +414,6 @@ func TestRenderDockerModelRunnerRefusesWhatItCannotGive(t *testing.T) {
 	m, a := dmrArtifact()
 	engine := engineOf(t, model.RuntimeDockerModelRunner)
 	for name, opts := range map[string]Options{
-		"gpu":    {GPU: true},
 		"args":   {Args: []string{"--ctx-size", "4096"}},
 		"apiKey": {APIKey: "0123456789abcdef"},
 	} {
@@ -407,7 +421,67 @@ func TestRenderDockerModelRunnerRefusesWhatItCannotGive(t *testing.T) {
 			t.Errorf("%s: error = %v, want ErrInvalidOption", name, err)
 		}
 	}
-	if got := GPUCheckFor(model.RuntimeDockerModelRunner); got != nil {
-		t.Errorf("gpu check = %+v, want none", got)
+}
+
+func TestRenderDockerModelRunnerOnTheGPU(t *testing.T) {
+	m, a := dmrArtifact()
+	rendered, err := Render(m, a, engineOf(t, model.RuntimeDockerModelRunner), Options{GPU: true})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	// Every service runs the CUDA image, so the node pulls one image; the
+	// CPU image would start and compute on the CPU with the GPU reserved.
+	if got := strings.Count(rendered, `image: "docker/model-runner:v1.2.11-cuda"`); got != 3 {
+		t.Errorf("%d services run the CUDA image, want the volume owner, the engine and the pull\n%s", got, rendered)
+	}
+	if strings.Contains(rendered, `image: "docker/model-runner:v1.2.11"`) {
+		t.Errorf("a service runs the CPU image\n%s", rendered)
+	}
+	if got := strings.Count(rendered, "driver: nvidia"); got != 1 {
+		t.Errorf("%d services reserve the GPU, want the engine only\n%s", got, rendered)
+	}
+	// The volume goes to the runner user of this image before the engine
+	// starts: that user has another uid in the CPU image.
+	owner, _, _ := strings.Cut(rendered, "\n  engine:")
+	for _, want := range []string{`user: "0:0"`, "chown -R modelrunner:modelrunner /models", "- models:/models"} {
+		if !strings.Contains(owner, want) {
+			t.Errorf("the models-owner service misses %q\n%s", want, rendered)
+		}
+	}
+	if !strings.Contains(rendered, "models-owner:\n        condition: service_completed_successfully") {
+		t.Errorf("the engine does not wait for the models-owner service\n%s", rendered)
+	}
+	engine, pull, _ := strings.Cut(rendered, "\n  model-pull:")
+	if !strings.Contains(engine, "driver: nvidia") || strings.Contains(pull, "driver: nvidia") {
+		t.Errorf("the GPU is not reserved by the engine service\n%s", rendered)
+	}
+	dockerComposeConfig(t, rendered)
+	// The runner loads the model at the first request, so the pull sends
+	// one; without it nvidia-smi lists no process for the check to find.
+	for _, want := range []string{"http://engine:12434/engines/v1", "$$api/chat/completions", "$$api/embeddings", "chat 2>/dev/null || embed && exit 0"} {
+		if !strings.Contains(pull, want) {
+			t.Errorf("the pull service does not load the model: lacks %q\n%s", want, rendered)
+		}
+	}
+	if got := GPUCheckFor(model.RuntimeDockerModelRunner); got == nil || got.Method != GPUCheckNvidiaSMI {
+		t.Errorf("gpu check = %+v, want nvidia-smi", got)
+	}
+	cpu, err := Render(m, a, engineOf(t, model.RuntimeDockerModelRunner), Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	// An embedding model is loaded with an embedding request first: a chat
+	// completion would load it too, in a llama-server of its own.
+	m.Tasks = []string{"embedding"}
+	embedding, err := Render(m, a, engineOf(t, model.RuntimeDockerModelRunner), Options{GPU: true})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(embedding, "embed 2>/dev/null || chat && exit 0") {
+		t.Errorf("an embedding model is not loaded with an embedding request first\n%s", embedding)
+	}
+	m.Tasks = nil
+	if strings.Contains(cpu, "chat/completions") {
+		t.Errorf("the CPU pull service sends a request it has no check for\n%s", cpu)
 	}
 }

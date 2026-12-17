@@ -32,6 +32,9 @@ type RuntimeProfile struct {
 	ID string `json:"id" validate:"required" example:"vllm"`
 	// Image is the container image, pinned to a release tag.
 	Image string `json:"image" validate:"required" example:"vllm/vllm-openai:v0.32.0"`
+	// GPUImage is the image a deployment that asks for the GPU runs instead
+	// of Image. It is empty when Image computes on the GPU as well.
+	GPUImage string `json:"gpuImage,omitempty" example:"docker/model-runner:v1.2.11-cuda"`
 	// Formats are the artifact formats this runtime loads.
 	Formats []string `json:"formats" validate:"required" example:"hf"`
 	// Port is the TCP port the runtime serves its API on, inside the container

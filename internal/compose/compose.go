@@ -91,11 +91,14 @@ type GPUCheck struct {
 // is loaded, but logs at start what it will compute on; with a CUDA device it
 // logs `msg="inference compute" id=0 ... library=CUDA ...`, without one
 // `msg="inference compute" id=cpu library=cpu compute="" name=cpu ...`.
-// docker-model-runner has no check: its profile is the CPU image, and Render
-// refuses to reserve a GPU for it.
+// Docker Model Runner starts llama-server only when a request names the
+// model, and says gpuSupport=true at start for the CUDA image whether or not
+// a GPU is there. Its GPU template therefore has the pull container send one
+// request, after which /app/llama-server holds GPU memory and shows up in
+// nvidia-smi (seen on an NVIDIA vGPU node with docker/model-runner:v1.2.11-cuda).
 func GPUCheckFor(engineID string) *GPUCheck {
 	switch engineID {
-	case model.RuntimeVLLM:
+	case model.RuntimeVLLM, model.RuntimeDockerModelRunner:
 		return &GPUCheck{Method: GPUCheckNvidiaSMI}
 	case model.RuntimeOllama:
 		return &GPUCheck{
@@ -135,9 +138,15 @@ type view struct {
 	Model    *model.Model
 	Artifact *model.Artifact
 	Engine   *model.RuntimeProfile
-	GPU      bool
-	Args     []string
-	Env      []envVar
+	// Image is the engine image of this render: the GPU image of the
+	// profile when the GPU is asked for and the profile has one.
+	Image string
+	GPU   bool
+	// Embedding says the model is an embedding model, which the
+	// docker-model-runner GPU template loads with an embedding request.
+	Embedding bool
+	Args      []string
+	Env       []envVar
 }
 
 // Render builds the docker-compose.yml for artifact of m run with engine.
@@ -161,7 +170,11 @@ func Render(m *model.Model, artifact *model.Artifact, engine *model.RuntimeProfi
 		return "", err
 	}
 
-	v := view{Model: m, Artifact: artifact, Engine: engine, GPU: opts.GPU}
+	v := view{Model: m, Artifact: artifact, Engine: engine, Image: engine.Image, GPU: opts.GPU}
+	if opts.GPU && engine.GPUImage != "" {
+		v.Image = engine.GPUImage
+	}
+	v.Embedding = m.HasTask("embedding")
 	defaults := map[string]string{}
 	switch engine.ID {
 	case model.RuntimeVLLM:
@@ -172,14 +185,6 @@ func Render(m *model.Model, artifact *model.Artifact, engine *model.RuntimeProfi
 		if _, ok := opts.Env[APIKeyEnv]; ok {
 			return "", fmt.Errorf("%w: env must not set %s; give the key as apiKey", ErrInvalidOption, APIKeyEnv)
 		}
-	case model.RuntimeDockerModelRunner:
-		// The profile image holds the CPU build of llama.cpp only. Reserving
-		// the GPU would start a service that looks like a GPU one and
-		// computes on the CPU.
-		if opts.GPU {
-			return "", fmt.Errorf("%w: gpu is not supported by runtime %s, whose image computes on the CPU", ErrInvalidOption, engine.ID)
-		}
-		fallthrough
 	default:
 		if len(opts.Args) > 0 {
 			return "", fmt.Errorf("%w: args are not supported by runtime %s", ErrInvalidOption, engine.ID)
@@ -289,7 +294,7 @@ const vllmTemplate = `# Model service: {{.Model.ID}} ({{.Artifact.ID}}) on {{.En
 # from a .env file next to this file.
 services:
   engine:
-    image: {{ql .Engine.Image}}
+    image: {{ql .Image}}
     restart: unless-stopped
     command: [{{range $i, $a := .Args}}{{if $i}}, {{end}}{{ql $a}}{{end}}]
     ports:
@@ -311,7 +316,7 @@ const ollamaTemplate = `# Model service: {{.Model.ID}} ({{.Artifact.ID}}) on {{.
 # model is pulled; that is expected.
 services:
   engine:
-    image: {{ql .Engine.Image}}
+    image: {{ql .Image}}
     restart: unless-stopped
     ports:
       - "{{.Engine.Port}}:{{.Engine.Port}}"{{template "env" .}}
@@ -324,7 +329,7 @@ services:
       retries: 60{{template "gpu" .}}
 
   model-pull:
-    image: {{ql .Engine.Image}}
+    image: {{ql .Image}}
     restart: "no"
     depends_on:
       engine:
@@ -344,14 +349,45 @@ volumes:
 // object per line and answers 200 even when the pull fails, so the container
 // exits 0 only when the last line reports success. The model reference
 // reaches the script through the environment, not through the script text.
-// Pulling a model that is already in the volume finishes at once.
+// Pulling a model that is already in the volume finishes at once. With the GPU
+// asked for, every service runs the CUDA image, so the node pulls one image,
+// and only the engine reserves the GPU. The runner loads a model at the first
+// request that names it, so the GPU pull container then sends one: the GPU
+// check that follows needs the model on the GPU. It is an embedding request
+// for an embedding model and a chat completion otherwise, with the other as
+// the fallback, because a chat completion also loads an embedding model, in
+// a second llama-server that holds GPU memory for nothing.
+//
+// The runner does not run as root, and its user has another uid in the CUDA
+// image than in the CPU image, while the models volume outlives a deployment.
+// A one-shot container therefore runs first, as root, and gives the volume to
+// the runner user of the image being deployed, by name; without it a node
+// that changes between the two images could read its models but pull none.
+// It does so at every deployment, without looking at the owner first: the
+// chown of these images changes the top folder before what is in it, so a
+// run that was cut short leaves a top folder that looks done.
 const dmrTemplate = `# Model service: {{.Model.ID}} ({{.Artifact.ID}}) on {{.Engine.ID}}.
 # Generated by the AI-App service. The model-pull container exits after the
-# model is pulled; that is expected.
+# model is pulled, and the models-owner container before the engine starts;
+# that is expected.
 services:
+  models-owner:
+    image: {{ql .Image}}
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        chown -R modelrunner:modelrunner /models
+    volumes:
+      - models:/models
+
   engine:
-    image: {{ql .Engine.Image}}
+    image: {{ql .Image}}
     restart: unless-stopped
+    depends_on:
+      models-owner:
+        condition: service_completed_successfully
     ports:
       - "{{.Engine.Port}}:{{.Engine.Port}}"{{template "env" .}}
     volumes:
@@ -360,10 +396,10 @@ services:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:{{.Engine.Port}}/"]
       interval: 5s
       timeout: 5s
-      retries: 60
+      retries: 60{{template "gpu" .}}
 
   model-pull:
-    image: {{ql .Engine.Image}}
+    image: {{ql .Image}}
     restart: "no"
     depends_on:
       engine:
@@ -375,7 +411,13 @@ services:
       - |
         out=$$(curl -sS -H 'Accept: application/json' -H 'Content-Type: application/json' -d "{\"from\":\"$$MODEL_REF\"}" http://engine:{{.Engine.Port}}/models/create) || exit 1
         echo "$$out" | tail -n 1
-        echo "$$out" | tail -n 1 | grep -q '"type":"success"'
+        echo "$$out" | tail -n 1 | grep -q '"type":"success"'{{if .GPU}} || exit 1
+        api=http://engine:{{.Engine.Port}}{{.Engine.APIBasePath}}
+        chat() { curl -fsS -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"$$MODEL_REF\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}" $$api/chat/completions; }
+        embed() { curl -fsS -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"$$MODEL_REF\",\"input\":\"hi\"}" $$api/embeddings; }
+        {{if .Embedding}}embed 2>/dev/null || chat{{else}}chat 2>/dev/null || embed{{end}} && exit 0
+        echo "the model was pulled but did not load: neither a chat completion nor an embedding request succeeded"
+        exit 1{{end}}
 
 volumes:
   models:

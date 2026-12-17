@@ -288,7 +288,7 @@ The documents under `docs/` are written in Korean.
 
 | Area | State |
 |---|---|
-| Runtimes | `vllm` (`vllm/vllm-openai:v0.32.0`, Hugging Face safetensors), `ollama` (`ollama/ollama:0.40.13`, GGUF) and `docker-model-runner` (`docker/model-runner:v1.2.11`, GGUF from Docker Hub `ai/`, CPU only, API under `/engines/v1` on port 12434) |
+| Runtimes | `vllm` (`vllm/vllm-openai:v0.32.0`, Hugging Face safetensors), `ollama` (`ollama/ollama:0.40.13`, GGUF) and `docker-model-runner` (`docker/model-runner:v1.2.11`, or `docker/model-runner:v1.2.11-cuda` with `gpu` on, GGUF from Docker Hub `ai/`, API under `/engines/v1` on port 12434) |
 | Built-in models | `qwen3-embedding-0.6b` (embedding), `qwen3-vl-8b` (vision chat), `ministral-3-8b` (chat), each with the runtime arguments it needs |
 | Catalog sync | Hugging Face, Ollama and Docker Model Runner by default; of Docker Model Runner only the GGUF tags are deployable. NGC and Kaggle are off by default because no runtime serves their artifacts yet; turned on, their artifacts are listed with `deployable: false` and deploying them answers `422`. Turning a source off again deletes its models at the end of the next run |
 | Example apps | Open WebUI `v0.12.4`, Langflow `1.13.0`, Dify `1.18.0` |

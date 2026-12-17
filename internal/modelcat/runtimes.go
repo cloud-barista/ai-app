@@ -20,12 +20,18 @@ var ErrRuntimeNotFound = errors.New("runtime profile not found")
 //
 // docker/model-runner:v1.2.11 is the CPU image; it serves the OpenAI
 // compatible API of its llama.cpp backend under /engines/v1 and answers 200
-// on / once it is up.
+// on / once it is up. Its -cuda tag (pushed the same day) holds the CUDA build
+// of llama.cpp, and is what a deployment that asks for the GPU runs. The vllm
+// and ollama images compute on either, so they have no separate GPU image.
+// The compose template names the modelrunner user of these two images and
+// uses their chown, so after changing either tag deploy with each image, and
+// from one to the other on the same node.
 func builtinRuntimes() []model.RuntimeProfile {
 	return []model.RuntimeProfile{
 		{
 			ID:          model.RuntimeDockerModelRunner,
 			Image:       "docker/model-runner:v1.2.11",
+			GPUImage:    "docker/model-runner:v1.2.11-cuda",
 			Formats:     []string{model.FormatGGUF},
 			Port:        12434,
 			HealthPath:  "/",
