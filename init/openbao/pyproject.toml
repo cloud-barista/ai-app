@@ -1,0 +1,10 @@
+[project]
+name = "aiapp-init"
+version = "0.1.0"
+description = "AI-App initialization: register credentials into OpenBao."
+requires-python = ">=3.10"
+dependencies = [
+    "colorama==0.4.6",
+    "pyyaml==6.0.1",
+    "requests==2.33.1",
+]

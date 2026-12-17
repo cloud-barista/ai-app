@@ -324,8 +324,8 @@ func TestCatalogSyncDefaultsAndOverrides(t *testing.T) {
 	}
 	got := cfg.CatalogSync
 	if !got.Enabled || got.Interval != 24*time.Hour || got.Limit != 100 ||
-		strings.Join(got.Sources, ",") != "huggingface,ollama" {
-		t.Errorf("catalog sync = %+v, want on, 24h, 100, huggingface and ollama by default", got)
+		strings.Join(got.Sources, ",") != "huggingface,ollama,docker-model-runner" {
+		t.Errorf("catalog sync = %+v, want on, 24h, 100, huggingface, ollama and docker-model-runner by default", got)
 	}
 
 	t.Setenv("AIAPP_CATALOG_SYNC_ENABLED", "false")
@@ -356,5 +356,29 @@ func TestCatalogSyncDefaultsAndOverrides(t *testing.T) {
 				t.Errorf("Load error = %v, want one containing %s", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestOpenBaoDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("VAULT_ADDR", "")
+	t.Setenv("VAULT_TOKEN", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OpenBao.Addr != DefaultOpenBaoAddr || cfg.OpenBao.Token != "" {
+		t.Errorf("OpenBao address %q, token set %v; want the default address and no token",
+			cfg.OpenBao.Addr, cfg.OpenBao.Token != "")
+	}
+
+	token := "t-" + rand.Text()
+	t.Setenv("VAULT_ADDR", " http://openbao:8200/ ")
+	t.Setenv("VAULT_TOKEN", token+"\n")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OpenBao.Addr != "http://openbao:8200" || cfg.OpenBao.Token != token {
+		t.Errorf("OpenBao address %q, token kept %v", cfg.OpenBao.Addr, cfg.OpenBao.Token == token)
 	}
 }

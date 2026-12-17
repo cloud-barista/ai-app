@@ -17,7 +17,7 @@
 |---|---|
 | AI-App 은 무엇을 하나 | CB-Tumblebug 이 이미 만든 VM(노드)에 **추론 서비스(런타임 + 모델)와 AI 응용을 올리고 내리는 API** 입니다. VM 은 만들지 않습니다 (1절) |
 | 기관마다 무엇을 하나 | ETRI 는 Tumblebug API 로 GPU VM 을 만듭니다([etri.md](etri.md)). BESP AI-Web 은 카탈로그를 읽고 배포를 요청하고 주소를 읽습니다([besp.md](besp.md)). 경희대 추가 구현은 [인프라 추천·승인 배포·관측·최적화](khu-implementation.md)와 AI-Ops 연동입니다. 별도의 모델·응용 추천 확장점은 구현 등록 전 `501` 입니다([khu.md](khu.md)). 남은 협의 항목은 [khu-collaboration.md](khu-collaboration.md) 에 있습니다 |
-| 무엇을 올릴 수 있나 | 런타임은 `vllm`, `ollama` 입니다. 모델은 모델 카탈로그(`GET /aiapp/models`)의 아티팩트 단위로 올립니다(`type: inference`). 응용은 응용 카탈로그(`GET /aiapp/apps`)에 먼저 올린 파일 묶음과 `deploy.sh` 이고(`type: app`, 10절), Dify, Open WebUI, Langflow 예시가 있습니다. 셋이 각각 모델에 어떻게 붙는지와 실제 화면은 12절입니다 |
+| 무엇을 올릴 수 있나 | 런타임은 `vllm`, `ollama`, `docker-model-runner` 입니다. 모델은 모델 카탈로그(`GET /aiapp/models`)의 아티팩트 단위로 올립니다(`type: inference`). 응용은 응용 카탈로그(`GET /aiapp/apps`)에 먼저 올린 파일 묶음과 `deploy.sh` 이고(`type: app`, 10절), Dify, Open WebUI, Langflow 예시가 있습니다. 셋이 각각 모델에 어떻게 붙는지와 실제 화면은 12절입니다 |
 | 런타임과 모델은 따로 고르나 | 한 쌍으로 고릅니다. 아티팩트가 자신을 띄울 수 있는 런타임(`runtimes[]`)과 그 런타임에 필요한 인자(`runtimes[].args`)를 적어 두므로, 부르는 쪽은 `modelId` 와 `artifactId` 만 주면 됩니다 |
 | 배포는 어떻게 진행되나 | `POST /aiapp/deployments` 가 대상 노드를 확인하고 `202` 를 돌려줍니다. 그 뒤 노드마다 Semaphore 가 SSH 로 docker 를 깔고, 추론 서비스는 `docker compose up`, 응용은 `deploy.sh` 를 실행합니다 (2, 3절). Semaphore 는 Ansible playbook 을 웹 화면·API 로 돌려 주는 서버이고, 노드에서 무슨 일이 있었는지 화면으로 볼 수 있습니다 (3-1절) |
 | 언제 `running` 인가 | 추론 서비스는 헬스 경로가 응답하고, GPU 노드면 런타임이 실제로 GPU 위에 있어야 합니다. 응용은 포트가 HTTP 로 응답하고 컨테이너가 재시작 없이 돌아야 합니다 (7절) |
@@ -35,7 +35,7 @@ AI-App 은 **CB-Tumblebug 이 이미 만든 VM 에 추론 서비스와 AI 응용
 | 말 | 뜻 |
 |---|---|
 | 노드 | CB-Tumblebug 이 만든 VM 하나. `nsId`(네임스페이스) / `infraId`(Infra) / `nodeId`(노드) 셋으로 가리킵니다 |
-| 런타임 (runtime) | 모델을 띄우는 추론 서버. 지금은 `vllm`, `ollama` 두 가지이고 조회만 됩니다 |
+| 런타임 (runtime) | 모델을 띄우는 추론 서버. 지금은 `vllm`, `ollama`, `docker-model-runner` 세 가지이고 조회만 됩니다 |
 | 모델 (model) / 아티팩트 (artifact) | 모델은 Qwen3-VL-8B 같은 모델 하나, 아티팩트는 그 모델이 어디에 어떤 형식으로 올라와 있는지(HF 의 BF16 safetensors, Ollama 의 GGUF)입니다. 배포는 아티팩트 단위입니다 |
 | 추론 서비스 (inference) | 런타임 + 모델 아티팩트 한 쌍을 노드에 띄운 것. OpenAI 호환 API(`http://<노드>:<포트>/v1`)를 엽니다 |
 | 응용 (app) | 업로드한 파일 묶음과 노드에서 돌릴 스크립트(`deploy.sh`). Open WebUI, Dify, Langflow 예시가 있습니다 |
@@ -325,7 +325,8 @@ CB-Tumblebug 0.13.8 은 없는 노드와 없는 인프라에 `404` 가 아니라
 헬스: 추론 서비스는 `compose-up` 이 노드 안에서 런타임 헬스 경로(vLLM `/health`, Ollama `/`)가 응답할 때까지 기다려야 노드가
 `running` 이 됩니다. GPU 를 쓰는 추론 서비스(`nodes[].gpu` 가 `true`)는 그다음 런타임이 GPU 위에 있는지 봅니다. vLLM 은
 호스트 `nvidia-smi` 의 compute 프로세스 중 그 compose 프로젝트 컨테이너의 것이 있는지, Ollama 는 `engine` 로그의
-`msg="inference compute"` 줄이 `library=CUDA` 인지 봅니다. 아니면 노드는 `failed` 이고 `error` 에 근거 줄이 남습니다(드라이버가 오래돼
+`msg="inference compute"` 줄이 `library=CUDA` 인지 봅니다. Docker Model Runner 는 vLLM 과 같은 방법으로 보는데, 요청이 와야 모델을
+올리기 때문에 모델을 받는 컨테이너가 요청을 한 번 보낸 뒤에 봅니다. 아니면 노드는 `failed` 이고 `error` 에 근거 줄이 남습니다(드라이버가 오래돼
 CPU 로 도는 경우). 성공하면 근거 줄이 `nodes[].gpuCheck` 에 남습니다(예 `nvidia-smi: 3499, VLLM::EngineCore, 13524 MiB`).
 응용은 `deploy.sh` 가 0 으로 끝난 뒤 `copy-and-run` 이 두 가지를 더 확인해야 `running` 이 됩니다.
 
@@ -494,18 +495,18 @@ MCP 도구 `list_models` 도 같은 `deployable` 입력을 받습니다.
 AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYNC_INTERVAL`) 공개 모델 출처에서 모델 정보를 받아 카탈로그에 넣습니다.
 받은 값은 **출처가 적은 그대로** 넣습니다. 어떤 모델이 요청이나 GPU 에 맞는지 고르는 일은 하지 않습니다(추천 몫, [khu.md](khu.md)).
 
-기본으로 도는 출처는 `huggingface`, `ollama` 둘입니다. `docker-model-runner`, `ngc`, `kaggle` 은 그 아티팩트를 띄울 런타임이 아직 없어서 기본으로 꺼 두었고,
+기본으로 도는 출처는 `huggingface`, `ollama`, `docker-model-runner` 셋입니다. `ngc`, `kaggle` 은 그 아티팩트를 띄울 런타임이 아직 없어서 기본으로 꺼 두었고,
 `AIAPP_CATALOG_SYNC_SOURCES` 에 이름을 넣으면 켜집니다(예: `huggingface,ollama,kaggle`).
 
 | 출처 (`origin`) | 기본 | 읽는 곳 | 넣는 것 | 배포 가능 (`runtimes[]`) |
 |---|---|---|---|---|
 | `huggingface` | 켜짐 | Hugging Face 모델 API. 태스크마다 내려받기 순 상위 N개 (`text-generation`→chat, `image-text-to-text`→vision-chat, `feature-extraction`→embedding) | 이름, 공개 주체, 파라미터 수, 정밀도(safetensors 표기 그대로), 라이선스, 크기(저장소의 `*.safetensors` 파일 합), 모델 카드 앞머리에 있으면 설명 | 아키텍처가 AI-App 이 쓰는 vLLM 버전의 지원 목록에 있으면 `vllm` |
 | `ollama` | 켜짐 | Ollama 라이브러리와 레지스트리 | 라이브러리 페이지의 설명, 태그마다 양자화, 파라미터 수, 크기 | `ollama` (GGUF) |
-| `docker-model-runner` | 꺼짐 | Docker Hub `ai/` | 저장소 설명, 태그마다 형식과 양자화 | 없음 |
+| `docker-model-runner` | 켜짐 | Docker Hub `ai/` | 저장소 설명, 태그마다 형식과 양자화 | GGUF 태그는 `docker-model-runner`. safetensors, MLX 태그는 없음 |
 | `ngc` | 꺼짐 | NVIDIA NGC 카탈로그 | 이름, 설명, 라벨, 형식 | 없음 |
 | `kaggle` | 꺼짐 | Kaggle 모델 | 한 줄 설명(`subtitle`), 프레임워크별 변형 | 없음 |
 
-- 런타임이 없는 아티팩트는 목록에는 나오지만(`deployable: false`), 배포하면 `422` 입니다. 지금 런타임(vLLM, Ollama)이 그 형식을 읽지 못합니다.
+- 런타임이 없는 아티팩트는 목록에는 나오지만(`deployable: false`), 배포하면 `422` 입니다. 지금 런타임(vLLM, Ollama, Docker Model Runner)이 그 형식을 읽지 못합니다.
 - Hugging Face 크기는 모델마다 파일 목록을 한 번 더 읽어 구합니다. 그 요청이 실패하면 크기는 비워 둡니다.
 - **설정에서 뺀 출처의 모델은 수집이 끝날 때 지웁니다.** 지운 수는 `GET /aiapp/catalog/sync` 의 `removed` 에 출처별로 남습니다.
   `seed`, `manual` 모델은 지우지 않고, 설정에 있는 출처는 그 회차에 닿지 않거나 실패해도 모델을 그대로 둡니다.
@@ -519,6 +520,9 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
   뒤에 먼저 다시 시도하고, 한 곳이라도 닿으면 원래 주기로 돌아갑니다.
 - 출처마다 받는 수의 상한은 `AIAPP_CATALOG_SYNC_LIMIT`(기본 100)입니다. 양을 줄이는 값이지 거르는 기준이 아닙니다. 끄려면
   `AIAPP_CATALOG_SYNC_ENABLED=false` 입니다.
+- `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다. OpenBao 에
+  Docker Hub 계정을 넣어 두면([init/README.md](../../init/README.md)) 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai` 네임스페이스의 저장소를 전부 읽습니다. 계정을
+  읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
 
 `GET /aiapp/catalog/sync` 응답 예(줄임). 앞서 켜 두었던 `kaggle` 을 설정에서 뺀 뒤의 첫 회차입니다:
 
@@ -659,7 +663,7 @@ dry-run 에서는 SSH 인증을 시도하지 않습니다. 같은 배포를 내�
 
 | 무엇 | 어디에 정해져 있나 | 어떻게 늘리나 | 조회 |
 |---|---|---|---|
-| 런타임 (`vllm`, `ollama`) | AI-App 코드에 들어 있음 (이미지 태그 고정) | 코드 변경 | `GET /aiapp/runtimes` |
+| 런타임 (`vllm`, `ollama`, `docker-model-runner`) | AI-App 코드에 들어 있음 (이미지 태그 고정) | 코드 변경 | `GET /aiapp/runtimes` |
 | 모델 · 아티팩트 | 모델 카탈로그. 기본 3개(시드)가 코드에 있고, 공개 모델 출처(기본 Hugging Face, Ollama)에서 자동으로 수집한 것과 사람이 등록한 것이 카탈로그 파일에 저장 (9-2) | 자동 수집, `POST /aiapp/models` | `GET /aiapp/models` |
 | 응용 (Dify, Open WebUI, Langflow, 그 밖의 것) | **응용 카탈로그(응용 저장소).** 처음에는 비어 있고, 업로드한 파일 묶음과 스크립트가 버전마다 AI-App 의 저장 폴더(`AIAPP_APP_STORE_DIR`)에 남음 | `POST /aiapp/apps` (multipart: `name`, `script`, `files`, `ports`) | `GET /aiapp/apps` |
 

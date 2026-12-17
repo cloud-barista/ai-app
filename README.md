@@ -30,8 +30,8 @@ An automation engine on top runs fixed deploy, heal, control and status workflow
 
 | You want to | AI-App gives you |
 |---|---|
-| Know what can be deployed | A **model catalog** (models, their artifacts per source and format, compatible runtimes), synced daily from Hugging Face and Ollama (Docker Model Runner, NGC and Kaggle can be turned on), plus models you register yourself |
-| Serve a model | `POST /aiapp/deployments` with `type: inference`: a runtime (`vllm` or `ollama`) serving one model artifact on a node, exposing an OpenAI compatible API |
+| Know what can be deployed | A **model catalog** (models, their artifacts per source and format, compatible runtimes), synced daily from Hugging Face, Ollama and Docker Model Runner (NGC and Kaggle can be turned on), plus models you register yourself |
+| Serve a model | `POST /aiapp/deployments` with `type: inference`: a runtime (`vllm`, `ollama` or `docker-model-runner`) serving one model artifact on a node, exposing an OpenAI compatible API |
 | Run an AI application | Upload files and a `deploy.sh` once (`POST /aiapp/apps`, versioned), then deploy it with `type: app`. Examples for Open WebUI, Langflow and Dify are included |
 | Know where things serve | `GET /aiapp/endpoints` returns the URL of every inference service and application running now |
 | Follow a deployment | `GET /aiapp/deployments/{id}/progress` (poll until `done`), per node logs, and links to the Semaphore task screens |
@@ -97,7 +97,7 @@ Every setting has a default, so no env file is needed. Everything that does not 
 
 ```sh
 curl localhost:8090/aiapp/readyz                    # {"message":"Service is ready"}
-curl localhost:8090/aiapp/runtimes                  # ollama, vllm
+curl localhost:8090/aiapp/runtimes                  # docker-model-runner, ollama, vllm
 curl localhost:8090/aiapp/models                    # 3 built-in models + synced ones
 curl localhost:8090/aiapp/models/qwen3-vl-8b/artifacts/ollama-gguf/compose   # the compose file a node would get
 curl -F name=open-webui -F script=@examples/apps/open-webui/deploy.sh \
@@ -288,9 +288,9 @@ The documents under `docs/` are written in Korean.
 
 | Area | State |
 |---|---|
-| Runtimes | `vllm` (`vllm/vllm-openai:v0.32.0`, Hugging Face safetensors) and `ollama` (`ollama/ollama:0.40.13`, GGUF) |
+| Runtimes | `vllm` (`vllm/vllm-openai:v0.32.0`, Hugging Face safetensors), `ollama` (`ollama/ollama:0.40.13`, GGUF) and `docker-model-runner` (`docker/model-runner:v1.2.11`, or `docker/model-runner:v1.2.11-cuda` with `gpu` on, GGUF from Docker Hub `ai/`, API under `/engines/v1` on port 12434) |
 | Built-in models | `qwen3-embedding-0.6b` (embedding), `qwen3-vl-8b` (vision chat), `ministral-3-8b` (chat), each with the runtime arguments it needs |
-| Catalog sync | Hugging Face and Ollama by default. Docker Model Runner, NGC and Kaggle are off by default because no runtime serves their artifacts yet; turned on, their artifacts are listed with `deployable: false` and deploying them answers `422`. Turning a source off again deletes its models at the end of the next run |
+| Catalog sync | Hugging Face, Ollama and Docker Model Runner by default; of Docker Model Runner only the GGUF tags are deployable. NGC and Kaggle are off by default because no runtime serves their artifacts yet; turned on, their artifacts are listed with `deployable: false` and deploying them answers `422`. Turning a source off again deletes its models at the end of the next run |
 | Example apps | Open WebUI `v0.12.4`, Langflow `1.13.0`, Dify `1.18.0` |
 | Clouds | Any CSP CB-Tumblebug supports, since AI-App only talks to CB-Tumblebug and SSH. Run on real VMs on **AWS** (T4, L4), **Azure** (T4) and **GCP** (L4), including RHEL 9, Amazon Linux 2023 and AlmaLinux 9 nodes |
 | Integrations | CB-Tumblebug 0.13.8, Semaphore UI v2.12.17, MCP (Streamable HTTP) for the 13 AI-App tools and 5 engine tools, an agent registry (`POST {registry}/agents`) for the engine card |
@@ -422,8 +422,10 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_MODEL_STORE_FILE` | | App | Model catalog file. Seeds 3 models only when the file does not exist yet |
 | `AIAPP_CATALOG_SYNC_ENABLED` | `true` | App | Catalog sync on or off |
 | `AIAPP_CATALOG_SYNC_INTERVAL` | `24h` | App | Sync interval. With no source reachable it retries after 5m, 15m, 1h |
-| `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama` | App | Comma separated: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. The last three are off by default because no runtime serves them yet. Models of a source left out are deleted at the end of each run (never `seed` or `manual` ones) |
+| `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | Comma separated: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. The last two are off by default because no runtime serves them yet. Models of a source left out are deleted at the end of each run (never `seed` or `manual` ones) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | Models per source (per task for Hugging Face) |
+| `VAULT_TOKEN` | | App | Token the catalog sync reads the Docker Hub account with from OpenBao (`secret/aiapp/dockerhub`), so that it lists Docker Model Runner models past the 100 repositories Docker Hub shows an anonymous caller. Written to `.env` by `init/openbao/openbao-init.sh`; see [init/README.md](init/README.md). Empty, or with OpenBao sealed or holding no account, the listing is anonymous |
+| `VAULT_ADDR` | `http://127.0.0.1:8201` | App | OpenBao address. Compose sets it to its own `openbao` service |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | Uploaded applications, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | Upload size limit (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | Semaphore address without `/api`. Empty fails real deployments when they reach Semaphore |
@@ -452,7 +454,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_LLM_MODEL` | `claude-opus-5` | NL | Planning model |
 | `AIAPP_LLM_MAX_TOKENS` / `AIAPP_LLM_TIMEOUT` | `16000` / `5m` | NL | Limits per model call |
 
-`AIAPP_SEMAPHORE_PORT` (default `3001`) is used only by `docker-compose.yml` to publish Semaphore on the host.
+`AIAPP_SEMAPHORE_PORT` (default `3001`) is used only by `docker-compose.yml` to publish Semaphore on the host, and `AIAPP_OPENBAO_PORT` (default `8201`) to publish OpenBao on its loopback address for the init scripts.
 App = `ai-app-server`, Engine = `ai-automation-engine`, Rec = `mock-partner-recommender`, NL = `mock-partner-nl-agent`.
 
 </details>

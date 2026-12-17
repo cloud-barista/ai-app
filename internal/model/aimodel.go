@@ -224,8 +224,10 @@ func (a *Artifact) validate(field string) error {
 			return errRequired(fmt.Sprintf("%s.runtimes[%d].runtimeId", field, i))
 		}
 		argsField := fmt.Sprintf("%s.runtimes[%d].args", field, i)
-		if len(runtime.Args) > 0 && runtime.RuntimeID == RuntimeOllama {
-			return errInvalid(argsField, "args are not supported by runtime "+RuntimeOllama)
+		// Neither runtime takes arguments, so its compose file has no place
+		// for them: registered, they would be dropped at every deployment.
+		if len(runtime.Args) > 0 && (runtime.RuntimeID == RuntimeOllama || runtime.RuntimeID == RuntimeDockerModelRunner) {
+			return errInvalid(argsField, "args are not supported by runtime "+runtime.RuntimeID)
 		}
 		if err := ValidateRuntimeArgs(argsField, runtime.Args); err != nil {
 			return err

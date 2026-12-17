@@ -44,7 +44,7 @@ services:
       - |
         set -e
         cd /container-volume
-        mkdir -p archive catalog engine-archive partner-nl-archive stage semaphore-config semaphore-data
+        mkdir -p archive catalog engine-archive partner-nl-archive stage semaphore-config semaphore-data openbao-data
         [ -f go.mod ] || printf 'module container-volume\n' > go.mod
         chown 10001:10001 archive catalog engine-archive partner-nl-archive stage
         chown 1001:0 semaphore-config semaphore-data
@@ -146,6 +146,19 @@ services:
       # so that recreating the container does not lose them.
       AIAPP_MODEL_STORE_FILE: "/app/data/catalog/models.json"
       AIAPP_APP_STORE_DIR: "/app/data/catalog/apps"
+
+      # The catalog sync. An empty value keeps the built-in default.
+      AIAPP_CATALOG_SYNC_ENABLED: "${AIAPP_CATALOG_SYNC_ENABLED:-}"
+      AIAPP_CATALOG_SYNC_INTERVAL: "${AIAPP_CATALOG_SYNC_INTERVAL:-}"
+      AIAPP_CATALOG_SYNC_SOURCES: "${AIAPP_CATALOG_SYNC_SOURCES:-}"
+      AIAPP_CATALOG_SYNC_LIMIT: "${AIAPP_CATALOG_SYNC_LIMIT:-}"
+      # Where the catalog sync reads the Docker Hub account it lists Docker
+      # Model Runner models with. init/openbao/openbao-init.sh writes
+      # VAULT_TOKEN, a token that can only read secret/aiapp/*, to .env.
+      # Without it, or while OpenBao is sealed or holds no account, the
+      # listing is anonymous and Docker Hub stops it at 100 repositories.
+      VAULT_ADDR: "http://openbao:8200"
+      VAULT_TOKEN: "${VAULT_TOKEN:-}"
 
     # The archive is the first-year deliverable and the second-year input, so it
     # outlives the container it was written by.
@@ -345,3 +358,48 @@ services:
       # it is kept with the database.
       - ./container-volume/semaphore-config:/etc/semaphore
       - ./container-volume/semaphore-data:/var/lib/semaphore
+
+  # OpenBao keeps the credentials AI-App reads model sources with: the Docker
+  # Hub account of the catalog sync. It is the setup CB-Tumblebug uses, kept
+  # apart from the OpenBao of a CB-Tumblebug on the same host: its own data
+  # folder and its own port (8201, since that one publishes 8200).
+  #
+  # It starts uninitialized and nothing waits for it; AI-App runs without it.
+  # To use it, see init/README.md:
+  #   ./init/openbao/openbao-init.sh            once: initialize, unseal, token to .env
+  #   ./init/openbao/openbao-register-creds.sh  put ~/.aiapp/credentials.yaml.enc in
+  #   ./init/openbao/openbao-unseal.sh          after every restart of this container
+  #
+  # TLS is off, so the port is published on the loopback address only; the
+  # init scripts run on this host.
+  openbao:
+    image: openbao/openbao:2.5.1
+    container_name: aiapp-openbao
+    restart: unless-stopped
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${AIAPP_OPENBAO_PORT:-8201}:8200"
+    environment:
+      BAO_ADDR: "http://127.0.0.1:8200"
+      SKIP_SETCAP: "true"
+    # The data folder is a bind mount; it has to belong to the openbao user
+    # before the server starts.
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        chown -R openbao:openbao /openbao/data || { echo "ERROR: chown failed on /openbao/data"; exit 1; }
+        exec docker-entrypoint.sh server -config=/openbao/config/openbao-config.hcl
+    volumes:
+      - ./container-volume/openbao-data:/openbao/data
+      - ./init/openbao/openbao-config.hcl:/openbao/config/openbao-config.hcl:ro
+    healthcheck:
+      # bao status exits 0 unsealed and 2 sealed, which a server that is not
+      # initialized yet is too: in both the server answers. It exits 1 when
+      # it gets no answer.
+      test: ["CMD", "sh", "-c", "rc=0; bao status >/dev/null 2>&1 || rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 2 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
