@@ -376,8 +376,6 @@ services:
     image: openbao/openbao:2.5.1
     container_name: aiapp-openbao
     restart: unless-stopped
-    cap_add:
-      - IPC_LOCK
     depends_on:
       volume-init:
         condition: service_completed_successfully
@@ -397,9 +395,10 @@ services:
       - ./container-volume/openbao-data:/openbao/data
       - ./init/openbao/openbao-config.hcl:/openbao/config/openbao-config.hcl:ro
     healthcheck:
-      # bao status exits 0 unsealed, 1 sealed, 2 uninitialized: in all three
-      # the process is up and answers.
-      test: ["CMD", "sh", "-c", "rc=0; bao status >/dev/null 2>&1 || rc=$$?; [ $$rc -le 2 ]"]
+      # bao status exits 0 unsealed and 2 sealed, which a server that is not
+      # initialized yet is too: in both the server answers. It exits 1 when
+      # it gets no answer.
+      test: ["CMD", "sh", "-c", "rc=0; bao status >/dev/null 2>&1 || rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 2 ]"]
       interval: 10s
       timeout: 5s
       retries: 3

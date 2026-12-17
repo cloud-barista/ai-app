@@ -20,7 +20,6 @@ listener "tcp" {
 api_addr = "http://0.0.0.0:8200"
 
 # Disable mlock for container compatibility
-# (IPC_LOCK capability handles memory protection instead)
 disable_mlock = true
 
 # Enable Web UI (requires UI-enabled binary)
