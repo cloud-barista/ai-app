@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"github.com/rs/zerolog/log"
 
@@ -157,8 +158,13 @@ func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) 
 		u := fmt.Sprintf("%s/v2/namespaces/%s/repositories?page_size=%d&page=%d", s.HubURL, dmrNamespace, pageSize, page)
 		var p dmrRepoPage
 		if err := getJSONAs(ctx, opt, u, "", bearer, &p); err != nil {
-			if page == 1 {
-				return nil, err
+			// Docker Hub refuses an anonymous caller the pages past the
+			// first 100 repositories, so there a later page that fails
+			// is the end of the listing. Logged in, every page is given,
+			// and one that fails would leave a listing that looks whole
+			// and marks the models it misses stale.
+			if page == 1 || bearer != "" {
+				return nil, fmt.Errorf("listing page %d of the %s repositories: %w", page, dmrNamespace, err)
 			}
 			break
 		}
@@ -174,11 +180,20 @@ func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) 
 	}
 
 	results := make([]*model.Model, len(names))
+	var failed atomic.Int64
 	forEach(ctx, len(names), fetchWorkers, func(i int) {
-		results[i] = s.fetchOne(ctx, opt, bearer, names[i], descriptions[i])
+		m, err := s.fetchOne(ctx, opt, bearer, names[i], descriptions[i])
+		if err != nil {
+			failed.Add(1)
+		}
+		results[i] = m
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if n := failed.Load(); n > 0 {
+		log.Warn().Int64("repositories", n).Int("listed", len(names)).
+			Msg("Docker Hub did not give the tags of some Docker Model Runner repositories; they are left out of this run")
 	}
 	var out []model.Model
 	for _, m := range results {
@@ -189,11 +204,14 @@ func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) 
 	return keepValid(out), nil
 }
 
-func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Options, bearer, name, description string) *model.Model {
+// fetchOne reads the tags of one repository. It returns no model and no
+// error for a repository without a tag that names a format, and the error
+// when its tags could not be read.
+func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Options, bearer, name, description string) (*model.Model, error) {
 	u := fmt.Sprintf("%s/v2/namespaces/%s/repositories/%s/tags?page_size=100", s.HubURL, dmrNamespace, url.PathEscape(name))
 	var tags dmrTagPage
 	if err := getJSONAs(ctx, opt, u, "", bearer, &tags); err != nil {
-		return nil
+		return nil, err
 	}
 	seen := map[string]bool{}
 	var arts []model.Artifact
@@ -219,7 +237,7 @@ func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Option
 		})
 	}
 	if len(arts) == 0 {
-		return nil
+		return nil, nil
 	}
 	m := &model.Model{
 		ID:          catalogsync.ModelID("dmr", name),
@@ -234,7 +252,7 @@ func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Option
 		m.Tasks = []string{taskEmbedding}
 		m.InputModalities = modalities(taskEmbedding)
 	}
-	return m
+	return m, nil
 }
 
 // dmrTagFormat reads the artifact format and precision a tag names. Tags are

@@ -156,6 +156,44 @@ func TestDockerModelRunnerLimitAndPaging(t *testing.T) {
 	}
 }
 
+// Logged in, Docker Hub gives every page, so a page that fails is not the
+// end of the listing: the fetch fails rather than return the part it read,
+// which the catalog would take for the whole and mark the rest stale.
+func TestDockerModelRunnerLoggedInFailsWhenALaterPageFails(t *testing.T) {
+	username, secret, bearer := "someone", "s-"+rand.Text(), "b-"+rand.Text()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v2/auth/token":
+			fmt.Fprintf(w, `{"access_token":%q}`, bearer)
+		case r.URL.Path == "/v2/namespaces/ai/repositories" && r.URL.Query().Get("page") == "1":
+			fmt.Fprint(w, `{"next":"x","results":[{"name":"a"},{"name":"b"}]}`)
+		case r.URL.Path == "/v2/namespaces/ai/repositories":
+			http.Error(w, "boom", http.StatusBadGateway)
+		default:
+			fmt.Fprint(w, `{"results":[{"name":"1B-Q4_K_M","full_size":1073741824}]}`)
+		}
+	}))
+	defer srv.Close()
+	opt := catalogsync.Options{Limit: 10, Client: srv.Client()}
+
+	loggedIn := &DockerModelRunner{HubURL: srv.URL, Credentials: func(context.Context) (string, string, error) {
+		return username, secret, nil
+	}}
+	models, err := loggedIn.Fetch(context.Background(), opt)
+	if err == nil || !strings.Contains(err.Error(), "page 2") {
+		t.Errorf("logged in, page 2 failing: %d models, err %v; want an error that names page 2", len(models), err)
+	}
+	if len(models) != 0 {
+		t.Errorf("logged in, page 2 failing: %d models returned with the error, want none", len(models))
+	}
+
+	// Anonymous, the same answer is how Docker Hub ends the listing.
+	models, err = (&DockerModelRunner{HubURL: srv.URL}).Fetch(context.Background(), opt)
+	if err != nil || len(models) != 2 {
+		t.Errorf("anonymous, page 2 failing: %d models, err %v; want the 2 of page 1 and no error", len(models), err)
+	}
+}
+
 func TestDockerModelRunnerListingError(t *testing.T) {
 	fs := newFixtureServer(t, func(r *http.Request) (string, int) { return "", http.StatusForbidden })
 	if _, err := (&DockerModelRunner{HubURL: fs.URL}).Fetch(context.Background(), opts(fs, 3)); err == nil {
