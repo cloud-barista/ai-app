@@ -475,6 +475,9 @@ curl -sS -H "Authorization: Bearer $AIAPP_AUTH_TOKEN" "$AIAPP_URL/models?limit=2
 | DELETE | `/aiapp/apps/{name}` | 응용 삭제 (모든 버전). 노드에 올라간 것은 그대로 |
 | GET | `/aiapp/catalog/sync` | 카탈로그 자동 수집 상태: 켜짐, 실행 중, 다음 실행 시각, 출처마다 닿는지·받은 수·결과, 지운 수(`removed`) |
 | POST | `/aiapp/catalog/sync` | 지금 바로 수집. `202`, 이미 도는 중이면 `409`, 꺼져 있으면 `503` |
+| PUT | `/aiapp/credentials/dockerhub` | 수집이 로그인할 Docker Hub 계정 등록 (`username`, `token`). 있던 계정은 바꿔 씀. 다음 수집부터 쓰임 |
+| GET | `/aiapp/credentials/dockerhub` | 계정이 등록돼 있는지 (`registered`, `username`, `updatedAt`). 토큰은 돌려주지 않음 |
+| DELETE | `/aiapp/credentials/dockerhub` | 등록한 계정 삭제. 없으면 `404` |
 
 모델 응답에서 눈여겨볼 필드입니다. 값이 없으면 "모름" 이지 0 이 아닙니다.
 
@@ -520,9 +523,17 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
   뒤에 먼저 다시 시도하고, 한 곳이라도 닿으면 원래 주기로 돌아갑니다.
 - 출처마다 받는 수의 상한은 `AIAPP_CATALOG_SYNC_LIMIT`(기본 100)입니다. 양을 줄이는 값이지 거르는 기준이 아닙니다. 끄려면
   `AIAPP_CATALOG_SYNC_ENABLED=false` 입니다.
-- `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다. OpenBao 에
-  Docker Hub 계정을 넣어 두면([init/README.md](../../init/README.md)) 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai` 네임스페이스의 저장소를 전부 읽습니다. 계정을
-  읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
+- `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다.
+  `PUT /aiapp/credentials/dockerhub` 로 Docker Hub 계정을 등록해 두면 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai`
+  네임스페이스의 저장소를 전부 읽습니다. 계정을 읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
+- 계정은 AI-App 의 OpenBao(`AIAPP_VAULT_ADDR`)에 둡니다. 이 OpenBao 는 AI-App 이 직접 초기화하고 재시작 때마다 봉인을 풀므로 따로 실행할
+  것이 없습니다. OpenBao 가 설정돼 있지 않거나 응답하지 않으면 계정 API 는 `503` 입니다. 요청 본문에 토큰이 들어가므로 같은 호스트에서
+  부르거나 TLS 뒤에서 부릅니다. 예:
+
+  ```bash
+  curl -X PUT -H "Authorization: Bearer $AIAPP_AUTH_TOKEN" -H 'Content-Type: application/json' \
+    -d @dockerhub.json http://localhost:8090/aiapp/credentials/dockerhub   # {"username": "...", "token": "dckr_pat_..."}
+  ```
 
 `GET /aiapp/catalog/sync` 응답 예(줄임). 앞서 켜 두었던 `kaggle` 을 설정에서 뺀 뒤의 첫 회차입니다:
 

@@ -36,6 +36,8 @@ type Handler struct {
 	status *StatusChecker
 	// sync fills the model catalog from public sources. Nil when disabled.
 	sync *catalogsync.Runner
+	// secrets keeps the credentials. Nil when no OpenBao is configured.
+	secrets SecretStore
 
 	engine     *engine.Engine
 	engineCard *engine.CardBuilder

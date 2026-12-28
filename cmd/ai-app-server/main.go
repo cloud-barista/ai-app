@@ -202,6 +202,11 @@ func main() {
 		log.Warn().Msg("AIAPP_AUTH_TOKEN is not set: authentication is off and every route is open")
 	}
 
+	// A nil *openbao.Client in the interface would not be a nil interface.
+	var secrets rest.SecretStore
+	if bao != nil {
+		secrets = bao
+	}
 	server := rest.NewAppServer(cfg, rest.AppDependencies{
 		Archive: archiveStore,
 		Tools:   registry,
@@ -212,6 +217,7 @@ func main() {
 		Recommend:  recommender,
 		Status:     rest.NewStatusChecker(cfg, semaphoreClient, tumblebugClient),
 		Sync:       syncRunner,
+		Secrets:    secrets,
 	})
 	rest.MarkReady()
 	go func() {
