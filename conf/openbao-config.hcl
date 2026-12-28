@@ -2,6 +2,7 @@
 #
 # This configuration uses file-based persistent storage.
 # Data survives container restarts via the Docker volume (openbao-data).
+# AI-App initializes and unseals this OpenBao itself.
 #
 # Reference: https://openbao.org/docs/configuration/
 

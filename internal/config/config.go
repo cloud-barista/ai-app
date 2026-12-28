@@ -60,7 +60,7 @@ type Config struct {
 	Recommender RecommenderConfig
 	// CatalogSync fills the model catalog from public model sources.
 	CatalogSync CatalogSyncConfig
-	// OpenBao is where the credentials for those sources are read from.
+	// OpenBao is where the credentials for those sources are kept.
 	OpenBao OpenBaoConfig
 }
 
@@ -238,20 +238,17 @@ type CatalogSyncConfig struct {
 	Limit int
 }
 
-// DefaultOpenBaoAddr is the port docker compose publishes OpenBao on.
-const DefaultOpenBaoAddr = "http://127.0.0.1:8201"
-
-// OpenBaoConfig holds how the OpenBao that keeps the credentials for the
-// catalog sources is reached. Its two variables carry no AIAPP_ prefix: they
-// are the names OpenBao and its tools use, and init/openbao/openbao-init.sh
-// writes VAULT_TOKEN to .env under that name.
+// OpenBaoConfig holds the OpenBao that keeps the credentials for the catalog
+// sources. AI-App initializes and unseals it itself, so there is no token to
+// set.
 type OpenBaoConfig struct {
-	// Addr is the OpenBao address (VAULT_ADDR, DefaultOpenBaoAddr by
-	// default).
+	// Addr is the OpenBao address (AIAPP_VAULT_ADDR). Empty leaves OpenBao
+	// unused: no credentials can be registered and the sources are read
+	// anonymously.
 	Addr string
-	// Token reads secret/data/aiapp/* (VAULT_TOKEN). Empty leaves OpenBao
-	// unused: the sources are read anonymously.
-	Token string
+	// KeyDir is the folder the unseal key and the root token of that OpenBao
+	// are kept in, encrypted (AIAPP_VAULT_KEY_DIR).
+	KeyDir string
 }
 
 // SyncSources are the origins the catalog sync can collect from.
@@ -323,6 +320,7 @@ func Load() (*Config, error) {
 	v.SetDefault("catalog_sync.interval", 24*time.Hour)
 	v.SetDefault("catalog_sync.sources", strings.Join(DefaultSyncSources, ","))
 	v.SetDefault("catalog_sync.limit", 100)
+	v.SetDefault("vault.key_dir", "./data/vault-keys")
 
 	// AutomaticEnv only resolves keys that viper already knows about.
 	for _, key := range []string{
@@ -372,6 +370,8 @@ func Load() (*Config, error) {
 		"catalog_sync.interval",
 		"catalog_sync.sources",
 		"catalog_sync.limit",
+		"vault.addr",
+		"vault.key_dir",
 	} {
 		if err := v.BindEnv(key); err != nil {
 			return nil, fmt.Errorf("failed to bind env for %q: %w", key, err)
@@ -461,12 +461,9 @@ func Load() (*Config, error) {
 			Limit:    v.GetInt("catalog_sync.limit"),
 		},
 		OpenBao: OpenBaoConfig{
-			Addr:  strings.TrimRight(strings.TrimSpace(os.Getenv("VAULT_ADDR")), "/"),
-			Token: strings.TrimSpace(os.Getenv("VAULT_TOKEN")),
+			Addr:   strings.TrimRight(strings.TrimSpace(v.GetString("vault.addr")), "/"),
+			KeyDir: strings.TrimSpace(v.GetString("vault.key_dir")),
 		},
-	}
-	if cfg.OpenBao.Addr == "" {
-		cfg.OpenBao.Addr = DefaultOpenBaoAddr
 	}
 
 	if err := cfg.validate(); err != nil {

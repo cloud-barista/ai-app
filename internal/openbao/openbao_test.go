@@ -2,62 +2,306 @@ package openbao
 
 import (
 	"context"
-	"crypto/rand"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
-func TestReadKV(t *testing.T) {
-	token := "t-" + rand.Text()
-	value := "v-" + rand.Text()
-	var gotPath, gotToken string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotToken = r.URL.Path, r.Header.Get("X-Vault-Token")
-		fmt.Fprintf(w, `{"data":{"data":{"username":"someone","token":%q,"n":3},"metadata":{"version":2}}}`, value)
-	}))
-	defer srv.Close()
+// fakeBao answers the calls a Client makes the way OpenBao does: sealed
+// until the unseal key it gave is sent back, 503 while sealed, 403 for
+// another token.
+type fakeBao struct {
+	mu          sync.Mutex
+	initialized bool
+	sealed      bool
+	unsealKey   string
+	rootToken   string
+	mounts      map[string]string // mount -> KV version
+	secrets     map[string]map[string]any
+	inits       int
+	unseals     int
+}
 
-	got, err := New(srv.URL+"/", token).ReadKV(context.Background(), DockerHubPath)
-	if err != nil {
-		t.Fatal(err)
+func newFakeBao() *fakeBao {
+	return &fakeBao{sealed: true, mounts: map[string]string{}, secrets: map[string]map[string]any{}}
+}
+
+// restart seals it, as a restart of OpenBao does.
+func (f *fakeBao) restart() {
+	f.mu.Lock()
+	f.sealed = true
+	f.mu.Unlock()
+}
+
+// wipe makes it new again, as losing its data folder does.
+func (f *fakeBao) wipe() {
+	f.mu.Lock()
+	f.initialized, f.sealed = false, true
+	f.mounts, f.secrets = map[string]string{}, map[string]map[string]any{}
+	f.mu.Unlock()
+}
+
+func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reply := func(code int, v any) {
+		w.WriteHeader(code)
+		if v != nil {
+			_ = json.NewEncoder(w).Encode(v)
+		}
 	}
-	if gotPath != "/v1/secret/data/aiapp/dockerhub" || gotToken != token {
-		t.Errorf("request path %q, token sent %v", gotPath, gotToken == token)
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	switch {
+	case r.URL.Path == "/v1/sys/seal-status":
+		reply(http.StatusOK, map[string]bool{"initialized": f.initialized, "sealed": f.sealed})
+		return
+	case r.URL.Path == "/v1/sys/init":
+		if f.initialized {
+			reply(http.StatusBadRequest, nil)
+			return
+		}
+		f.inits++
+		f.initialized = true
+		f.unsealKey = "unseal-" + strings.Repeat("k", f.inits)
+		f.rootToken = "root-" + strings.Repeat("t", f.inits)
+		reply(http.StatusOK, map[string]any{"keys_base64": []string{f.unsealKey}, "root_token": f.rootToken})
+		return
+	case r.URL.Path == "/v1/sys/unseal":
+		if body["key"] != f.unsealKey {
+			reply(http.StatusBadRequest, nil)
+			return
+		}
+		f.unseals++
+		f.sealed = false
+		reply(http.StatusOK, map[string]bool{"sealed": false})
+		return
 	}
-	if len(got) != 2 || got["username"] != "someone" || got["token"] != value {
-		t.Errorf("values = %d keys, username %q", len(got), got["username"])
+
+	if f.sealed {
+		reply(http.StatusServiceUnavailable, nil)
+		return
+	}
+	if r.Header.Get("X-Vault-Token") != f.rootToken {
+		reply(http.StatusForbidden, nil)
+		return
+	}
+	switch {
+	case r.URL.Path == "/v1/sys/mounts":
+		data := map[string]any{}
+		for name, version := range f.mounts {
+			data[name+"/"] = map[string]any{"type": "kv", "options": map[string]string{"version": version}}
+		}
+		reply(http.StatusOK, map[string]any{"data": data})
+	case strings.HasPrefix(r.URL.Path, "/v1/sys/mounts/"):
+		f.mounts[strings.TrimPrefix(r.URL.Path, "/v1/sys/mounts/")] = "2"
+		reply(http.StatusNoContent, nil)
+	case strings.HasPrefix(r.URL.Path, "/v1/secret/data/"):
+		path := strings.TrimPrefix(r.URL.Path, "/v1/secret/data/")
+		if r.Method == http.MethodPost {
+			f.secrets[path], _ = body["data"].(map[string]any)
+			reply(http.StatusOK, nil)
+			return
+		}
+		data, ok := f.secrets[path]
+		if !ok {
+			reply(http.StatusNotFound, nil)
+			return
+		}
+		reply(http.StatusOK, map[string]any{"data": map[string]any{
+			"data": data, "metadata": map[string]string{"created_time": "2026-12-28T05:00:00Z"}}})
+	case strings.HasPrefix(r.URL.Path, "/v1/secret/metadata/"):
+		path := strings.TrimPrefix(r.URL.Path, "/v1/secret/metadata/")
+		if _, ok := f.secrets[path]; !ok {
+			reply(http.StatusNotFound, nil)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(f.secrets, path)
+			reply(http.StatusNoContent, nil)
+			return
+		}
+		reply(http.StatusOK, map[string]any{})
+	default:
+		reply(http.StatusNotFound, nil)
 	}
 }
 
-func TestReadKVReasons(t *testing.T) {
-	for status, want := range map[int]error{
-		http.StatusServiceUnavailable: ErrSealed,
-		http.StatusNotFound:           ErrNotFound,
-		http.StatusForbidden:          ErrDenied,
-	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"errors":["x"]}`, status)
-		}))
-		_, err := New(srv.URL, "x").ReadKV(context.Background(), DockerHubPath)
-		srv.Close()
-		if !errors.Is(err, want) {
-			t.Errorf("status %d: error %v, want %v", status, err, want)
-		}
+// memKeys is a Keys kept in memory.
+type memKeys struct {
+	unsealKey, rootToken string
+	checkErr, saveErr    error
+}
+
+func (m *memKeys) Check() error { return m.checkErr }
+
+func (m *memKeys) Save(unsealKey, rootToken string) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.unsealKey, m.rootToken = unsealKey, rootToken
+	return nil
+}
+
+func (m *memKeys) Load() (string, string, error) {
+	if m.unsealKey == "" {
+		return "", "", ErrNoKeys
+	}
+	return m.unsealKey, m.rootToken, nil
+}
+
+func newTestClient(t *testing.T, keys Keys) (*Client, *fakeBao) {
+	t.Helper()
+	bao := newFakeBao()
+	srv := httptest.NewServer(bao)
+	t.Cleanup(srv.Close)
+	return New(srv.URL+"/", keys), bao
+}
+
+func TestClientInitializesUnsealsAndKeepsSecrets(t *testing.T) {
+	ctx := context.Background()
+	keys := &memKeys{}
+	c, bao := newTestClient(t, keys)
+
+	// Nothing was prepared: the first write brings a new OpenBao up.
+	if err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "u", "token": "s3cret"}); err != nil {
+		t.Fatalf("WriteKV on a new OpenBao: %v", err)
+	}
+	if bao.inits != 1 || bao.unseals != 1 || bao.mounts["secret"] != "2" {
+		t.Errorf("inits %d, unseals %d, mounts %v; want one of each and KV v2 at secret", bao.inits, bao.unseals, bao.mounts)
+	}
+	if keys.unsealKey != bao.unsealKey || keys.rootToken != bao.rootToken {
+		t.Error("the unseal key and the root token of the initialization were not saved")
+	}
+	secret, err := c.ReadKV(ctx, DockerHubPath)
+	if err != nil {
+		t.Fatalf("ReadKV: %v", err)
+	}
+	if secret.Values["username"] != "u" || secret.Values["token"] != "s3cret" {
+		t.Errorf("ReadKV gave %d values, not the two written", len(secret.Values))
+	}
+	if want := time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC); !secret.UpdatedAt.Equal(want) {
+		t.Errorf("UpdatedAt = %v, want %v", secret.UpdatedAt, want)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "boom", http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-	if _, err := New(srv.URL, "x").ReadKV(context.Background(), DockerHubPath); err == nil {
-		t.Error("no error on status 500")
+	// Ready already: preparing again changes nothing.
+	if err := c.Prepare(ctx); err != nil {
+		t.Fatalf("Prepare when ready: %v", err)
+	}
+	if bao.inits != 1 || bao.unseals != 1 {
+		t.Errorf("Prepare when ready initialized or unsealed again (inits %d, unseals %d)", bao.inits, bao.unseals)
 	}
 
+	// OpenBao restarts and comes back sealed: the next read unseals it.
+	bao.restart()
+	if _, err := c.ReadKV(ctx, DockerHubPath); err != nil {
+		t.Fatalf("ReadKV after a restart of OpenBao: %v", err)
+	}
+	if bao.inits != 1 || bao.unseals != 2 {
+		t.Errorf("after a restart: inits %d, unseals %d; want 1 and 2", bao.inits, bao.unseals)
+	}
+
+	// A new process with the same key store unseals without initializing.
+	bao.restart()
+	again := New(c.addr, keys)
+	if !again.WaitReady(ctx) {
+		t.Fatal("WaitReady of a new client reported not ready")
+	}
+	if bao.inits != 1 || bao.unseals != 3 {
+		t.Errorf("a new client: inits %d, unseals %d; want 1 and 3", bao.inits, bao.unseals)
+	}
+
+	if err := c.DeleteKV(ctx, DockerHubPath); err != nil {
+		t.Fatalf("DeleteKV: %v", err)
+	}
+	if _, err := c.ReadKV(ctx, DockerHubPath); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ReadKV after DeleteKV = %v, want ErrNotFound", err)
+	}
+	if err := c.DeleteKV(ctx, DockerHubPath); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DeleteKV of nothing = %v, want ErrNotFound", err)
+	}
+}
+
+func TestClientInitializesAgainWhenTheDataOfOpenBaoIsLost(t *testing.T) {
+	ctx := context.Background()
+	keys := &memKeys{}
+	c, bao := newTestClient(t, keys)
+	if err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "u"}); err != nil {
+		t.Fatalf("WriteKV: %v", err)
+	}
+	old := keys.unsealKey
+
+	bao.wipe()
+	if _, err := c.ReadKV(ctx, DockerHubPath); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReadKV after the data was lost = %v, want ErrNotFound from a new, empty OpenBao", err)
+	}
+	if bao.inits != 2 || keys.unsealKey == old || keys.unsealKey != bao.unsealKey {
+		t.Errorf("inits %d, key replaced %v; want a second initialization whose key is saved",
+			bao.inits, keys.unsealKey != old)
+	}
+}
+
+func TestClientDoesNotInitializeWhenTheKeyCannotBeSaved(t *testing.T) {
+	ctx := context.Background()
+	keys := &memKeys{checkErr: errors.New("read-only")}
+	c, bao := newTestClient(t, keys)
+	if err := c.Prepare(ctx); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("Prepare = %v, want the error of the key store", err)
+	}
+	if bao.inits != 0 {
+		t.Error("OpenBao was initialized although its key could not be saved")
+	}
+
+	// The check passed and the save still failed: the error says what to do.
+	keys.checkErr, keys.saveErr = nil, errors.New("disk full")
+	err := c.Prepare(ctx)
+	if err == nil || !strings.Contains(err.Error(), "empty its data folder") || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("Prepare = %v, want it to say that the key was not saved and what to do", err)
+	}
+}
+
+func TestClientLeavesAnOpenBaoItDidNotInitialize(t *testing.T) {
+	ctx := context.Background()
+	c, bao := newTestClient(t, &memKeys{})
+	bao.initialized, bao.unsealKey, bao.rootToken = true, "theirs", "theirs"
+	if err := c.Prepare(ctx); !errors.Is(err, ErrForeign) {
+		t.Fatalf("Prepare = %v, want ErrForeign", err)
+	}
+	if _, err := c.ReadKV(ctx, DockerHubPath); !errors.Is(err, ErrForeign) {
+		t.Errorf("ReadKV = %v, want ErrForeign", err)
+	}
+	if bao.inits != 0 || bao.unseals != 0 {
+		t.Error("an OpenBao initialized by something else was touched")
+	}
+}
+
+func TestClientReportsAnOpenBaoThatDoesNotAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := srv.URL
 	srv.Close()
-	if _, err := New(srv.URL, "x").ReadKV(context.Background(), DockerHubPath); err == nil {
-		t.Error("no error when OpenBao does not answer")
+	c := New(addr, &memKeys{})
+	if _, err := c.ReadKV(context.Background(), DockerHubPath); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("ReadKV = %v, want ErrUnavailable", err)
+	}
+
+	// WaitReady gives up when its context ends.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if c.WaitReady(ctx) {
+		t.Error("WaitReady reported ready for an OpenBao that does not answer")
+	}
+}
+
+func TestClientRefusesAMountThatIsNotKVv2(t *testing.T) {
+	c, bao := newTestClient(t, &memKeys{})
+	bao.mounts["secret"] = "1"
+	if err := c.Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), "not a KV v2") {
+		t.Errorf("Prepare = %v, want it to refuse a KV v1 mount at secret/", err)
 	}
 }

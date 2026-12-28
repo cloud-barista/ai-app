@@ -37,7 +37,7 @@ RUN apk add --no-cache ca-certificates tzdata
 # in the image.
 RUN adduser -D -u 10001 aiapp
 WORKDIR /app
-RUN mkdir -p /app/data/archive /app/data/engine-archive /app/data/partner-nl-archive /app/data/catalog/apps /var/lib/aiapp/stage && \
+RUN mkdir -p /app/data/archive /app/data/engine-archive /app/data/partner-nl-archive /app/data/catalog/apps /app/data/vault-keys /var/lib/aiapp/stage && \
     chown -R aiapp:aiapp /app /var/lib/aiapp
 
 COPY --from=build /out/ai-app-server /usr/local/bin/ai-app-server

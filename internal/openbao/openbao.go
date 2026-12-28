@@ -1,11 +1,14 @@
-// Package openbao reads secrets from the key-value store (KV v2) of OpenBao.
+// Package openbao keeps secrets in the key-value store (KV v2) of an OpenBao
+// that AI-App runs for itself.
 //
-// AI-App only reads: the credentials are put there by the scripts in
-// init/openbao, with a token that can write. The token AI-App is given can
-// read secret/data/aiapp/* and nothing else.
+// AI-App looks after that OpenBao: it initializes it, unseals it after every
+// restart and turns the KV v2 engine on, so that nobody has to run anything
+// on the host. The unseal key and the root token that the initialization
+// gives are kept in a KeyStore. The approach is the one cm-honeybee takes.
 package openbao
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +16,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/rs/zerolog/log"
 )
 
 // kvMount is the KV v2 mount the secrets are kept in.
@@ -23,80 +29,390 @@ const kvMount = "secret"
 // "username" and "token".
 const DockerHubPath = "aiapp/dockerhub"
 
-// Reasons a read gave no secret. Each is something an operator fixes
-// outside AI-App, so callers go on without the secret and say which it was.
+// Reasons a call gave nothing. Callers go on without the secret and say
+// which it was.
 var (
-	// ErrSealed means OpenBao runs but is sealed, as it is after every
-	// restart until init/openbao/openbao-unseal.sh is run.
+	// ErrUnavailable means OpenBao gave no answer.
+	ErrUnavailable = errors.New("OpenBao does not answer")
+	// ErrSealed means OpenBao runs but stayed sealed.
 	ErrSealed = errors.New("OpenBao is sealed")
 	// ErrNotFound means nothing is stored at the path.
 	ErrNotFound = errors.New("no secret at the path")
-	// ErrDenied means the token is not accepted: it expired, or its policy
-	// does not cover the path.
+	// ErrDenied means OpenBao refused the root token AI-App holds.
 	ErrDenied = errors.New("OpenBao refused the token")
+	// ErrForeign means OpenBao is initialized and AI-App holds no unseal key
+	// for it: something else initialized it, or the key store was lost.
+	ErrForeign = errors.New("OpenBao is initialized, but AI-App holds no unseal key for it: " +
+		"it was initialized by something else, or the key store was lost")
 )
 
 // maxBody bounds a response body read into memory.
 const maxBody = 1 << 20
 
-// Client reads from one OpenBao.
+// retryInterval is how long WaitReady waits between two attempts.
+const retryInterval = 3 * time.Second
+
+// Keys is where a Client keeps what the initialization of OpenBao gives. A
+// KeyStore is one.
+type Keys interface {
+	// Check reports whether a Save would succeed.
+	Check() error
+	Save(unsealKey, rootToken string) error
+	// Load returns ErrNoKeys when nothing was saved.
+	Load() (unsealKey, rootToken string, err error)
+}
+
+// Secret is what is stored at one path.
+type Secret struct {
+	// Values are the keys and values. Values that are not strings are left
+	// out.
+	Values map[string]string
+	// UpdatedAt is when the secret was last written.
+	UpdatedAt time.Time
+}
+
+// Client looks after one OpenBao and reads and writes its secrets.
 type Client struct {
-	addr  string
+	addr string
+	http *http.Client
+	keys Keys
+
+	// mu guards token and lets one caller at a time bring OpenBao up.
+	mu sync.Mutex
+	// token is the root token. Empty until OpenBao was found ready.
 	token string
-	http  *http.Client
 }
 
-// New returns a client for the OpenBao at addr that reads with token.
-func New(addr, token string) *Client {
+// New returns a client for the OpenBao at addr that keeps its unseal key in
+// keys.
+func New(addr string, keys Keys) *Client {
 	return &Client{
-		addr:  strings.TrimRight(addr, "/"),
-		token: token,
-		http:  &http.Client{Timeout: 10 * time.Second},
+		addr: strings.TrimRight(addr, "/"),
+		http: &http.Client{Timeout: 10 * time.Second},
+		keys: keys,
 	}
 }
 
-// ReadKV returns the keys and values stored at path of the KV v2 mount,
-// such as DockerHubPath. Values that are not strings are left out.
-func (c *Client) ReadKV(ctx context.Context, path string) (map[string]string, error) {
-	u := c.addr + "/v1/" + kvMount + "/data/" + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
+// WaitReady brings OpenBao up, trying again until it is ready or ctx ends,
+// and reports whether it is ready. It logs every change of what stands in
+// the way. Reads and writes do not
+// need it: each brings OpenBao up itself when it has to. It is there so that
+// OpenBao is unsealed soon after a start and the log says how that went.
+func (c *Client) WaitReady(ctx context.Context) bool {
+	last := ""
+	for attempt := 0; ; attempt++ {
+		err := c.Prepare(ctx)
+		if err == nil {
+			log.Info().Str("openbao", c.addr).Msg("OpenBao is ready: initialized, unsealed, KV v2 at secret/")
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		// Every change, and every tenth attempt so that a state that stays
+		// is still seen.
+		if reason := err.Error(); reason != last || attempt%10 == 0 {
+			log.Warn().Str("openbao", c.addr).Msg("OpenBao is not ready: " + reason)
+			last = reason
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(retryInterval):
+		}
 	}
-	req.Header.Set("X-Vault-Token", c.token)
+}
+
+// Prepare brings OpenBao to where secrets can be read and written: it
+// initializes it when it is new, unseals it when it is sealed and turns the
+// KV v2 engine on when it is off. It changes nothing when all of that is done.
+func (c *Client) Prepare(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.prepare(ctx)
+}
+
+func (c *Client) prepare(ctx context.Context) error {
+	c.token = ""
+	state, err := c.sealStatus(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !state.Initialized {
+		// OpenBao gives the unseal key once, so the place it goes to is
+		// tried before the key exists.
+		if err := c.keys.Check(); err != nil {
+			return err
+		}
+		if _, _, err := c.keys.Load(); err == nil {
+			log.Warn().Str("openbao", c.addr).Msg("OpenBao is new although an unseal key is stored: " +
+				"its data was lost. It is initialized again and the secrets it held are gone")
+		}
+		unsealKey, rootToken, err := c.initialize(ctx)
+		if err != nil {
+			return fmt.Errorf("initializing OpenBao: %w", err)
+		}
+		if err := c.keys.Save(unsealKey, rootToken); err != nil {
+			return fmt.Errorf("OpenBao was initialized but its unseal key was not saved, so it cannot be "+
+				"unsealed again: empty its data folder and start over: %w", err)
+		}
+		log.Info().Str("openbao", c.addr).Msg("OpenBao was initialized, and its unseal key and root token were stored")
+		state.Sealed = true
+	}
+
+	unsealKey, rootToken, err := c.keys.Load()
+	if errors.Is(err, ErrNoKeys) {
+		return ErrForeign
+	}
+	if err != nil {
+		return err
+	}
+	if state.Sealed {
+		if err := c.unseal(ctx, unsealKey); err != nil {
+			return fmt.Errorf("unsealing OpenBao: %w", err)
+		}
+		log.Info().Str("openbao", c.addr).Msg("OpenBao was unsealed")
+	}
+
+	if err := c.ensureKV(ctx, rootToken); err != nil {
+		return err
+	}
+	c.token = rootToken
+	return nil
+}
+
+// sealState is the part of GET /v1/sys/seal-status that is used.
+type sealState struct {
+	Initialized bool `json:"initialized"`
+	Sealed      bool `json:"sealed"`
+}
+
+func (c *Client) sealStatus(ctx context.Context) (sealState, error) {
+	var state sealState
+	status, body, err := c.call(ctx, http.MethodGet, "/v1/sys/seal-status", "", nil)
+	if err != nil {
+		return state, err
+	}
+	if status != http.StatusOK {
+		return state, fmt.Errorf("GET /v1/sys/seal-status: %s", http.StatusText(status))
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		return state, fmt.Errorf("GET /v1/sys/seal-status: decode: %w", err)
+	}
+	return state, nil
+}
+
+// initialize initializes OpenBao with one unseal key, which is what lets
+// AI-App unseal it with nobody present.
+func (c *Client) initialize(ctx context.Context) (unsealKey, rootToken string, err error) {
+	status, body, err := c.call(ctx, http.MethodPost, "/v1/sys/init", "",
+		map[string]int{"secret_shares": 1, "secret_threshold": 1})
+	if err != nil {
+		return "", "", err
+	}
+	if status != http.StatusOK {
+		return "", "", fmt.Errorf("POST /v1/sys/init: %s", http.StatusText(status))
+	}
+	var out struct {
+		Keys      []string `json:"keys_base64"`
+		RootToken string   `json:"root_token"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", fmt.Errorf("POST /v1/sys/init: decode: %w", err)
+	}
+	if len(out.Keys) == 0 || out.Keys[0] == "" || out.RootToken == "" {
+		return "", "", errors.New("POST /v1/sys/init: the answer holds no unseal key or no root token")
+	}
+	return out.Keys[0], out.RootToken, nil
+}
+
+func (c *Client) unseal(ctx context.Context, unsealKey string) error {
+	status, body, err := c.call(ctx, http.MethodPost, "/v1/sys/unseal", "", map[string]string{"key": unsealKey})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("POST /v1/sys/unseal: %s", http.StatusText(status))
+	}
+	var state sealState
+	if err := json.Unmarshal(body, &state); err != nil {
+		return fmt.Errorf("POST /v1/sys/unseal: decode: %w", err)
+	}
+	if state.Sealed {
+		return ErrSealed
+	}
+	return nil
+}
+
+// ensureKV turns the KV v2 engine on at kvMount when nothing is mounted
+// there.
+func (c *Client) ensureKV(ctx context.Context, token string) error {
+	var status int
+	var body []byte
+	var err error
+	// For a moment after it is unsealed OpenBao answers 5xx.
+	for attempt := 0; attempt < 10; attempt++ {
+		status, body, err = c.call(ctx, http.MethodGet, "/v1/sys/mounts", token, nil)
+		if err != nil {
+			return err
+		}
+		if status < http.StatusInternalServerError {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		return ErrDenied
+	case http.StatusServiceUnavailable:
+		return ErrSealed
+	default:
+		return fmt.Errorf("GET /v1/sys/mounts: %s", http.StatusText(status))
+	}
+	var mounts struct {
+		Data map[string]struct {
+			Type    string            `json:"type"`
+			Options map[string]string `json:"options"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &mounts); err != nil {
+		return fmt.Errorf("GET /v1/sys/mounts: decode: %w", err)
+	}
+	if mount, ok := mounts.Data[kvMount+"/"]; ok {
+		if mount.Type != "kv" || mount.Options["version"] != "2" {
+			return fmt.Errorf("%s/ of OpenBao is not a KV v2 engine", kvMount)
+		}
+		return nil
+	}
+	status, _, err = c.call(ctx, http.MethodPost, "/v1/sys/mounts/"+kvMount, token,
+		map[string]any{"type": "kv", "options": map[string]string{"version": "2"}})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusNoContent {
+		return fmt.Errorf("POST /v1/sys/mounts/%s: %s", kvMount, http.StatusText(status))
+	}
+	return nil
+}
+
+// ReadKV returns what is stored at path of the KV v2 mount, such as
+// DockerHubPath.
+func (c *Client) ReadKV(ctx context.Context, path string) (Secret, error) {
+	body, err := c.do(ctx, http.MethodGet, "/v1/"+kvMount+"/data/"+path, nil)
+	if err != nil {
+		return Secret{}, err
+	}
+	var out struct {
+		Data struct {
+			Data     map[string]any `json:"data"`
+			Metadata struct {
+				CreatedTime time.Time `json:"created_time"`
+			} `json:"metadata"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return Secret{}, fmt.Errorf("reading %s: decode: %w", path, err)
+	}
+	secret := Secret{Values: make(map[string]string, len(out.Data.Data)), UpdatedAt: out.Data.Metadata.CreatedTime}
+	for k, v := range out.Data.Data {
+		if s, ok := v.(string); ok {
+			secret.Values[k] = s
+		}
+	}
+	return secret, nil
+}
+
+// WriteKV stores values at path of the KV v2 mount, in place of what was
+// there.
+func (c *Client) WriteKV(ctx context.Context, path string, values map[string]string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/"+kvMount+"/data/"+path, map[string]any{"data": values})
+	return err
+}
+
+// DeleteKV removes what is stored at path of the KV v2 mount, every version
+// of it. It returns ErrNotFound when nothing was there.
+func (c *Client) DeleteKV(ctx context.Context, path string) error {
+	// Deleting the metadata of a path that holds nothing succeeds too, so
+	// the path is read first to tell the caller which it was.
+	if _, err := c.do(ctx, http.MethodGet, "/v1/"+kvMount+"/metadata/"+path, nil); err != nil {
+		return err
+	}
+	_, err := c.do(ctx, http.MethodDelete, "/v1/"+kvMount+"/metadata/"+path, nil)
+	return err
+}
+
+// do sends one call with the root token and returns the body of a 2xx
+// answer. OpenBao is brought up first when it was not found ready yet, and
+// once more when it answers that it is sealed or refuses the token: it was
+// restarted, or its data was lost, since the last call.
+func (c *Client) do(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for attempt := 0; ; attempt++ {
+		if c.token == "" {
+			if err := c.prepare(ctx); err != nil {
+				return nil, err
+			}
+		}
+		status, body, err := c.call(ctx, method, path, c.token, payload)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case status >= 200 && status < 300:
+			return body, nil
+		case status == http.StatusNotFound:
+			return nil, ErrNotFound
+		case status == http.StatusServiceUnavailable || status == http.StatusForbidden:
+			c.token = ""
+			if attempt == 0 {
+				continue
+			}
+			if status == http.StatusForbidden {
+				return nil, ErrDenied
+			}
+			return nil, ErrSealed
+		default:
+			return nil, fmt.Errorf("%s %s: %s", method, path, http.StatusText(status))
+		}
+	}
+}
+
+// call sends one request and returns the status and the body. token may be
+// empty. An OpenBao that gives no answer is ErrUnavailable.
+func (c *Client) call(ctx context.Context, method, path, token string, payload any) (int, []byte, error) {
+	var reader io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.addr+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return 0, nil, fmt.Errorf("%w (%s)", ErrUnavailable, c.addr)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", u, err)
+		return 0, nil, fmt.Errorf("%w (%s)", ErrUnavailable, c.addr)
 	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusServiceUnavailable:
-		return nil, ErrSealed
-	case http.StatusNotFound:
-		return nil, ErrNotFound
-	case http.StatusForbidden:
-		return nil, ErrDenied
-	default:
-		return nil, fmt.Errorf("GET %s: %s", u, resp.Status)
-	}
-	var out struct {
-		Data struct {
-			Data map[string]any `json:"data"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("GET %s: decode: %w", u, err)
-	}
-	values := make(map[string]string, len(out.Data.Data))
-	for k, v := range out.Data.Data {
-		if s, ok := v.(string); ok {
-			values[k] = s
-		}
-	}
-	return values, nil
+	return resp.StatusCode, body, nil
 }

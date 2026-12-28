@@ -360,25 +360,24 @@ func TestCatalogSyncDefaultsAndOverrides(t *testing.T) {
 }
 
 func TestOpenBaoDefaultsAndOverrides(t *testing.T) {
-	t.Setenv("VAULT_ADDR", "")
-	t.Setenv("VAULT_TOKEN", "")
+	t.Setenv("AIAPP_VAULT_ADDR", "")
+	t.Setenv("AIAPP_VAULT_KEY_DIR", "")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.OpenBao.Addr != DefaultOpenBaoAddr || cfg.OpenBao.Token != "" {
-		t.Errorf("OpenBao address %q, token set %v; want the default address and no token",
-			cfg.OpenBao.Addr, cfg.OpenBao.Token != "")
+	if cfg.OpenBao.Addr != "" || cfg.OpenBao.KeyDir != "./data/vault-keys" {
+		t.Errorf("OpenBao address %q, key folder %q; want no address and the default folder",
+			cfg.OpenBao.Addr, cfg.OpenBao.KeyDir)
 	}
 
-	token := "t-" + rand.Text()
-	t.Setenv("VAULT_ADDR", " http://openbao:8200/ ")
-	t.Setenv("VAULT_TOKEN", token+"\n")
+	t.Setenv("AIAPP_VAULT_ADDR", " http://openbao:8200/ ")
+	t.Setenv("AIAPP_VAULT_KEY_DIR", " /app/data/vault-keys ")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.OpenBao.Addr != "http://openbao:8200" || cfg.OpenBao.Token != token {
-		t.Errorf("OpenBao address %q, token kept %v", cfg.OpenBao.Addr, cfg.OpenBao.Token == token)
+	if cfg.OpenBao.Addr != "http://openbao:8200" || cfg.OpenBao.KeyDir != "/app/data/vault-keys" {
+		t.Errorf("OpenBao address %q, key folder %q", cfg.OpenBao.Addr, cfg.OpenBao.KeyDir)
 	}
 }

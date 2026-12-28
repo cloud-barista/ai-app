@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"syscall"
@@ -35,6 +36,9 @@ import (
 )
 
 const shutdownTimeout = 10 * time.Second
+
+// openBaoStartupWait bounds how long the first catalog sync waits for OpenBao.
+const openBaoStartupWait = 30 * time.Second
 
 // nodeDeployShutdownTimeout bounds the wait for running node deployments at
 // shutdown. Each stops its Semaphore task and deletes the SSH key it
@@ -90,22 +94,36 @@ func main() {
 
 	syncCtx, stopSync := context.WithCancel(ctx)
 	defer stopSync()
+
+	// The OpenBao that keeps the credentials of the catalog sources. AI-App
+	// runs without it: the sources are then read anonymously.
+	var bao *openbao.Client
+	if cfg.OpenBao.Addr == "" {
+		log.Info().Msg("AIAPP_VAULT_ADDR is not set: no credentials can be registered, and catalog sync reads Docker Hub anonymously, which stops at 100 repositories")
+	} else if keys, err := openbao.OpenKeyStore(cfg.OpenBao.KeyDir); err != nil {
+		log.Error().Err(err).Str("dir", cfg.OpenBao.KeyDir).
+			Msg("Failed to open the OpenBao key store (AIAPP_VAULT_KEY_DIR): OpenBao is left unused")
+	} else {
+		defer keys.Close()
+		bao = openbao.New(cfg.OpenBao.Addr, keys)
+		log.Info().Str("openbao", cfg.OpenBao.Addr).Str("keyDir", cfg.OpenBao.KeyDir).
+			Msg("AI-App initializes and unseals its OpenBao itself")
+	}
 	var syncRunner *catalogsync.Runner
 	if cfg.CatalogSync.Enabled {
 		var sourceOptions []sources.Option
-		if cfg.OpenBao.Token != "" {
-			bao := openbao.New(cfg.OpenBao.Addr, cfg.OpenBao.Token)
+		if bao != nil {
 			sourceOptions = append(sourceOptions, sources.WithDockerHubCredentials(
 				func(ctx context.Context) (string, string, error) {
 					secret, err := bao.ReadKV(ctx, openbao.DockerHubPath)
+					if errors.Is(err, openbao.ErrNotFound) {
+						return "", "", errors.New("no Docker Hub account is registered (PUT /aiapp/credentials/dockerhub)")
+					}
 					if err != nil {
 						return "", "", err
 					}
-					return secret["username"], secret["token"], nil
+					return secret.Values["username"], secret.Values["token"], nil
 				}))
-			log.Info().Str("openbao", cfg.OpenBao.Addr).Msg("Catalog sync reads the Docker Hub credentials from OpenBao")
-		} else {
-			log.Info().Msg("VAULT_TOKEN is not set: catalog sync reads Docker Hub anonymously, which stops at 100 repositories")
 		}
 		syncSources, err := sources.New(cfg.CatalogSync.Sources, sourceOptions...)
 		if err != nil {
@@ -196,9 +214,23 @@ func main() {
 		Sync:       syncRunner,
 	})
 	rest.MarkReady()
-	if syncRunner != nil {
-		syncRunner.Start(syncCtx)
-	}
+	go func() {
+		// The first run of the sync waits a moment for OpenBao: a run that
+		// starts before it is unsealed lists Docker Hub anonymously, and
+		// what that leaves out is marked stale until the next run.
+		ready := bao == nil
+		if !ready {
+			first, cancel := context.WithTimeout(syncCtx, openBaoStartupWait)
+			ready = bao.WaitReady(first)
+			cancel()
+		}
+		if syncRunner != nil {
+			syncRunner.Start(syncCtx)
+		}
+		if !ready {
+			bao.WaitReady(syncCtx)
+		}
+	}()
 
 	go func() {
 		log.Info().Int("port", server.Port()).Str("basePath", rest.BasePath).
