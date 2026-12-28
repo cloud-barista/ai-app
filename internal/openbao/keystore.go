@@ -1,0 +1,262 @@
+package openbao
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	// The SQLite driver is the one written in Go: the binaries are built
+	// with CGO_ENABLED=0.
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// Names of the files a KeyStore keeps in its folder.
+const (
+	keyStoreDBFile      = "openbao.db"
+	keyStorePrivateFile = "openbao.key"
+	keyStorePublicFile  = "openbao.pub"
+)
+
+// keyBits is the size of the RSA key the unseal key and the root token are
+// encrypted with.
+const keyBits = 4096
+
+// ErrNoKeys means the store holds no unseal key: this AI-App never
+// initialized an OpenBao, or the store was lost.
+var ErrNoKeys = errors.New("no unseal key is stored")
+
+// KeyStore keeps the unseal key and the root token of the OpenBao AI-App
+// initialized, so that AI-App can unseal it again after every restart.
+//
+// They are one row of a SQLite file, encrypted with an RSA key pair that is
+// made on first use and kept beside it: the public key encrypts, the private
+// key decrypts. The encryption keeps a copy of the SQLite file
+// alone, a backup for one, from opening the OpenBao. It does not protect a copy
+// of the whole folder, which holds the private key too.
+type KeyStore struct {
+	db  *gorm.DB
+	key *rsa.PrivateKey
+}
+
+// openBaoInit is the one row (ID 1) that holds what the initialization gave,
+// both values encrypted.
+type openBaoInit struct {
+	ID           uint   `gorm:"primaryKey"`
+	UnsealKeyEnc string `gorm:"column:unseal_key_enc"`
+	RootTokenEnc string `gorm:"column:root_token_enc"`
+	SavedAt      time.Time
+}
+
+// writeCheck is the one row (ID 1) Check writes.
+type writeCheck struct {
+	ID        uint `gorm:"primaryKey"`
+	CheckedAt time.Time
+}
+
+// OpenKeyStore opens the store in dir, making the folder, the SQLite file and
+// the RSA key when they are not there.
+func OpenKeyStore(dir string) (*KeyStore, error) {
+	return openKeyStore(dir, keyBits)
+}
+
+func openKeyStore(dir string, bits int) (*KeyStore, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("making the OpenBao state folder: %w", err)
+	}
+	key, err := loadOrMakeKeys(filepath.Join(dir, keyStorePrivateFile), filepath.Join(dir, keyStorePublicFile), bits)
+	if err != nil {
+		return nil, err
+	}
+
+	path := filepath.Join(dir, keyStoreDBFile)
+	// SQLite would make the file readable by everyone the umask allows.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	if err := db.AutoMigrate(&openBaoInit{}, &writeCheck{}); err != nil {
+		closeDB(db)
+		return nil, fmt.Errorf("preparing %s: %w", path, err)
+	}
+	return &KeyStore{db: db, key: key}, nil
+}
+
+// Close closes the SQLite file.
+func (s *KeyStore) Close() { closeDB(s.db) }
+
+func closeDB(db *gorm.DB) {
+	if sqlDB, err := db.DB(); err == nil {
+		_ = sqlDB.Close()
+	}
+}
+
+// Check writes a row, to find out before an OpenBao is initialized that its
+// keys can be saved. An OpenBao gives its unseal key once: one that was
+// initialized and whose key was not saved can never be opened.
+func (s *KeyStore) Check() error {
+	if err := s.db.Save(&writeCheck{ID: 1, CheckedAt: time.Now().UTC()}).Error; err != nil {
+		return fmt.Errorf("the OpenBao key store cannot be written: %w", err)
+	}
+	if _, err := s.encrypt("check"); err != nil {
+		return fmt.Errorf("the OpenBao key store cannot encrypt: %w", err)
+	}
+	return nil
+}
+
+// Save keeps the unseal key and the root token, in place of any kept before.
+func (s *KeyStore) Save(unsealKey, rootToken string) error {
+	unsealEnc, err := s.encrypt(unsealKey)
+	if err != nil {
+		return fmt.Errorf("encrypting the unseal key: %w", err)
+	}
+	tokenEnc, err := s.encrypt(rootToken)
+	if err != nil {
+		return fmt.Errorf("encrypting the root token: %w", err)
+	}
+	row := openBaoInit{ID: 1, UnsealKeyEnc: unsealEnc, RootTokenEnc: tokenEnc, SavedAt: time.Now().UTC()}
+	if err := s.db.Save(&row).Error; err != nil {
+		return fmt.Errorf("saving the unseal key: %w", err)
+	}
+	return nil
+}
+
+// Load returns the unseal key and the root token, or ErrNoKeys.
+func (s *KeyStore) Load() (unsealKey, rootToken string, err error) {
+	var row openBaoInit
+	if err := s.db.First(&row, 1).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", ErrNoKeys
+		}
+		return "", "", fmt.Errorf("reading the unseal key: %w", err)
+	}
+	if unsealKey, err = s.decrypt(row.UnsealKeyEnc); err != nil {
+		return "", "", fmt.Errorf("decrypting the unseal key: %w", err)
+	}
+	if rootToken, err = s.decrypt(row.RootTokenEnc); err != nil {
+		return "", "", fmt.Errorf("decrypting the root token: %w", err)
+	}
+	return unsealKey, rootToken, nil
+}
+
+func (s *KeyStore) encrypt(plain string) (string, error) {
+	sealed, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &s.key.PublicKey, []byte(plain), nil)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func (s *KeyStore) decrypt(encoded string) (string, error) {
+	sealed, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	plain, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, s.key, sealed, nil)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// loadOrMakeKeys reads the RSA key pair, making and writing one when the
+// private key is not there: without it nothing the old pair encrypted can be
+// read anyway. A public key file that is missing is written again from the
+// private key.
+func loadOrMakeKeys(privatePath, publicPath string, bits int) (*rsa.PrivateKey, error) {
+	if _, err := os.Stat(privatePath); errors.Is(err, os.ErrNotExist) {
+		return makeKeys(privatePath, publicPath, bits)
+	}
+	block, err := readPEM(privatePath)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", privatePath, err)
+	}
+	key, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("%s does not hold an RSA key", privatePath)
+	}
+
+	if _, err := os.Stat(publicPath); errors.Is(err, os.ErrNotExist) {
+		return key, writePublicKey(publicPath, key)
+	}
+	if block, err = readPEM(publicPath); err != nil {
+		return nil, err
+	}
+	parsed, err = x509.ParsePKIXPublicKey(block)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", publicPath, err)
+	}
+	if public, ok := parsed.(*rsa.PublicKey); !ok || !public.Equal(&key.PublicKey) {
+		return nil, fmt.Errorf("%s is not the public key of %s", publicPath, privatePath)
+	}
+	return key, nil
+}
+
+func readPEM(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, fmt.Errorf("%s holds no PEM block", path)
+	}
+	return block.Bytes, nil
+}
+
+func makeKeys(privatePath, publicPath string, bits int) (*rsa.PrivateKey, error) {
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		return nil, fmt.Errorf("making the RSA key pair: %w", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("making the RSA key pair: %w", err)
+	}
+	if err := writePEM(privatePath, "PRIVATE KEY", der, 0o600); err != nil {
+		return nil, err
+	}
+	return key, writePublicKey(publicPath, key)
+}
+
+func writePublicKey(path string, key *rsa.PrivateKey) error {
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return writePEM(path, "PUBLIC KEY", der, 0o644)
+}
+
+// writePEM writes under another name and renames, so that a write cut short
+// does not leave half a key where the next start reads it.
+func writePEM(path, kind string, der []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), mode); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return nil
+}
