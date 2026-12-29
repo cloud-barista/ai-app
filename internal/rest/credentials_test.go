@@ -154,6 +154,27 @@ func TestDockerHubCredentialIsValidated(t *testing.T) {
 	}
 }
 
+func TestDockerHubCredentialSaysTheKeyStoreCouldNotBeOpened(t *testing.T) {
+	cfg := &config.Config{
+		Engine:    config.EngineConfig{URL: "http://127.0.0.1:1"},
+		PartnerNL: config.PartnerNLConfig{URL: "http://127.0.0.1:1"},
+	}
+	store, _, err := modelcat.Open("")
+	if err != nil {
+		t.Fatalf("modelcat.Open: %v", err)
+	}
+	// An OpenBao is configured, and its key store could not be opened.
+	s := NewAppServer(cfg, AppDependencies{Models: store, Tools: tools.NewRegistry(true), KeyStoreFailed: true})
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		rec := sendNodeJSON(s, method, "/aiapp/credentials/dockerhub", `{"username":"u","token":"t"}`)
+		body := rec.Body.String()
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(body, "AIAPP_VAULT_KEY_DIR") ||
+			strings.Contains(body, "AIAPP_VAULT_ADDR") {
+			t.Errorf("%s = %d %s, want 503 naming AIAPP_VAULT_KEY_DIR and not AIAPP_VAULT_ADDR", method, rec.Code, body)
+		}
+	}
+}
+
 func TestDockerHubCredentialWithoutAStore(t *testing.T) {
 	const path = "/aiapp/credentials/dockerhub"
 

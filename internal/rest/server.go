@@ -60,6 +60,9 @@ type AppDependencies struct {
 	// Secrets keeps the credentials of the catalog sources. Nil leaves them
 	// unavailable: the credential routes answer 503.
 	Secrets SecretStore
+	// KeyStoreFailed says Secrets is nil because the OpenBao key store could
+	// not be opened, and not because no OpenBao is configured.
+	KeyStoreFailed bool
 }
 
 // NewAppServer builds the AI-App service: catalog, deployment, tools, the MCP
@@ -85,6 +88,8 @@ func NewAppServer(cfg *config.Config, deps AppDependencies) *Server {
 		status:     status,
 		sync:       deps.Sync,
 		secrets:    deps.Secrets,
+
+		keyStoreFailed: deps.KeyStoreFailed,
 	}
 
 	// The engine and partner agent readiness are open here as their own are

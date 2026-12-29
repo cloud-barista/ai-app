@@ -28,6 +28,21 @@ const credentialFieldMax = 1024
 // configured.
 const secretsUnset = "Credentials are not available: set AIAPP_VAULT_ADDR to the OpenBao that keeps them"
 
+// keyStoreUnopened is their answer when an OpenBao is configured and the key
+// store could not be opened. The reason is in the log of the server only: it
+// names paths of the host.
+const keyStoreUnopened = "Credentials are not available: the OpenBao key store (AIAPP_VAULT_KEY_DIR) " +
+	"could not be opened; see the server log"
+
+// noSecrets answers a credential route that has no secret store.
+func (h *Handler) noSecrets(c echo.Context) error {
+	msg := secretsUnset
+	if h.keyStoreFailed {
+		msg = keyStoreUnopened
+	}
+	return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: msg})
+}
+
 // secretStoreFailure maps a failure of the secret store to a status and a
 // message. The messages are the store's own and carry no secret.
 func secretStoreFailure(c echo.Context, err error) error {
@@ -55,7 +70,7 @@ func secretStoreFailure(c echo.Context, err error) error {
 // @Router /credentials/dockerhub [put]
 func (h *Handler) RestPutDockerHubCredential(c echo.Context) error {
 	if h.secrets == nil {
-		return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: secretsUnset})
+		return h.noSecrets(c)
 	}
 	var req model.DockerHubCredential
 	if err := c.Bind(&req); err != nil {
@@ -110,7 +125,7 @@ func credentialFieldProblem(value string) string {
 // @Router /credentials/dockerhub [get]
 func (h *Handler) RestGetDockerHubCredential(c echo.Context) error {
 	if h.secrets == nil {
-		return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: secretsUnset})
+		return h.noSecrets(c)
 	}
 	return h.dockerHubCredentialStatus(c)
 }
@@ -144,7 +159,7 @@ func (h *Handler) dockerHubCredentialStatus(c echo.Context) error {
 // @Router /credentials/dockerhub [delete]
 func (h *Handler) RestDeleteDockerHubCredential(c echo.Context) error {
 	if h.secrets == nil {
-		return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: secretsUnset})
+		return h.noSecrets(c)
 	}
 	err := h.secrets.DeleteKV(c.Request().Context(), openbao.DockerHubPath)
 	if errors.Is(err, openbao.ErrNotFound) {

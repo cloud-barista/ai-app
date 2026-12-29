@@ -104,11 +104,13 @@ func main() {
 	// The OpenBao that keeps the credentials of the catalog sources. AI-App
 	// runs without it: the sources are then read anonymously.
 	var bao *openbao.Client
+	keyStoreFailed := false
 	if cfg.OpenBao.Addr == "" {
 		log.Info().Msg("AIAPP_VAULT_ADDR is not set: no credentials can be registered, and catalog sync reads Docker Hub anonymously, which stops at 100 repositories")
 	} else if keys, err := openbao.OpenKeyStore(cfg.OpenBao.KeyDir); err != nil {
 		log.Error().Err(err).Str("dir", cfg.OpenBao.KeyDir).
 			Msg("Failed to open the OpenBao key store (AIAPP_VAULT_KEY_DIR): OpenBao is left unused")
+		keyStoreFailed = true
 	} else {
 		defer keys.Close()
 		bao = openbao.New(cfg.OpenBao.Addr, keys)
@@ -224,6 +226,8 @@ func main() {
 		Status:     rest.NewStatusChecker(cfg, semaphoreClient, tumblebugClient),
 		Sync:       syncRunner,
 		Secrets:    secrets,
+
+		KeyStoreFailed: keyStoreFailed,
 	})
 	rest.MarkReady()
 	// OpenBao is brought up at the start, and for as long as it takes.

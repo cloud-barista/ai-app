@@ -38,6 +38,9 @@ type Handler struct {
 	sync *catalogsync.Runner
 	// secrets keeps the credentials. Nil when no OpenBao is configured.
 	secrets SecretStore
+	// keyStoreFailed says why secrets is nil: the OpenBao key store could
+	// not be opened.
+	keyStoreFailed bool
 
 	engine     *engine.Engine
 	engineCard *engine.CardBuilder
