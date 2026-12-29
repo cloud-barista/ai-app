@@ -401,7 +401,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_PARTNER_REC_URL` | `http://127.0.0.1:8092` | App | Where `/aiapp/partner/rec/*` is forwarded (infra recommender; the mock by default, Kyung Hee's recommender at `http://127.0.0.1:8094`) |
 | `AIAPP_KHU_REC_ADDR` | `127.0.0.1:8094` | Rec | Address Kyung Hee's infra recommender listens on |
 | `AIAPP_APP_MCP_URL` | `http://127.0.0.1:8090/aiapp/mcp` | Engine | AI-App MCP server the engine uses |
-| `AIAPP_AUTH_TOKEN` | | App, Engine, NL | Bearer token for every route except readiness, console and Swagger. Empty turns auth off |
+| `AIAPP_AUTH_TOKEN` | | App, Engine, NL | Bearer token for every route except readiness, console and Swagger. Empty turns auth off: whoever reaches the port can then use every route, registering or removing the Docker Hub account included. Set it on any host that is not for development only |
 | `AIAPP_APP_TOKEN` | | Engine, NL | Token the engine sends to the AI-App MCP server |
 | `AIAPP_ENGINE_APPROVAL_TOKEN` | | App, Engine | Token of the AI-Ops approval MCP only. Empty turns the approval paths off. Needs `AIAPP_AUTH_TOKEN` set to a different value |
 | `AIAPP_ENGINE_APPLY_ENABLED` | `false` | Engine | Exposes the tools that really apply an approved revision; needs the approval token |
@@ -425,7 +425,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | Comma separated: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. The last two are off by default because no runtime serves them yet. Models of a source left out are deleted at the end of each run (never `seed` or `manual` ones) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | Models per source (per task for Hugging Face) |
 | `AIAPP_VAULT_ADDR` | | App | Address of the OpenBao that keeps the Docker Hub account the catalog sync logs in with, so that it lists Docker Model Runner models past the 100 repositories Docker Hub shows an anonymous caller. AI-App initializes and unseals that OpenBao itself; the account is registered with `PUT /aiapp/credentials/dockerhub`. Compose sets it to its own `openbao` service. Empty, or with OpenBao not answering or holding no account, the listing is anonymous |
-| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | Folder the unseal key and the root token of that OpenBao are kept in, encrypted with an RSA key pair made beside them. Back it up together with the OpenBao data: neither opens without the other |
+| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | Folder the unseal key and the root token of that OpenBao are kept in, encrypted with an RSA key pair made beside them. Whoever can read the whole folder can open the OpenBao. Back it up together with the OpenBao data: neither opens without the other |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | Uploaded applications, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | Upload size limit (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | Semaphore address without `/api`. Empty fails real deployments when they reach Semaphore |

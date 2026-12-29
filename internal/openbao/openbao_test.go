@@ -106,7 +106,7 @@ func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/v1/secret/data/")
 		if r.Method == http.MethodPost {
 			f.secrets[path], _ = body["data"].(map[string]any)
-			reply(http.StatusOK, nil)
+			reply(http.StatusOK, map[string]any{"data": map[string]string{"created_time": "2026-12-28T05:00:00Z"}})
 			return
 		}
 		data, ok := f.secrets[path]
@@ -170,7 +170,7 @@ func TestClientInitializesUnsealsAndKeepsSecrets(t *testing.T) {
 	c, bao := newTestClient(t, keys)
 
 	// Nothing was prepared: the first write brings a new OpenBao up.
-	if err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "u", "token": "s3cret"}); err != nil {
+	if _, err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "u", "token": "s3cret"}); err != nil {
 		t.Fatalf("WriteKV on a new OpenBao: %v", err)
 	}
 	if bao.inits != 1 || bao.unseals != 1 || bao.mounts["secret"] != "2" {
@@ -232,7 +232,7 @@ func TestClientInitializesAgainWhenTheDataOfOpenBaoIsLost(t *testing.T) {
 	ctx := context.Background()
 	keys := &memKeys{}
 	c, bao := newTestClient(t, keys)
-	if err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "u"}); err != nil {
+	if _, err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "u"}); err != nil {
 		t.Fatalf("WriteKV: %v", err)
 	}
 	old := keys.unsealKey

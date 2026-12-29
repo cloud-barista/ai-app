@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/labstack/echo/v4"
@@ -16,7 +17,7 @@ import (
 // SecretStore is where the credentials are kept. An openbao.Client is one.
 type SecretStore interface {
 	ReadKV(ctx context.Context, path string) (openbao.Secret, error)
-	WriteKV(ctx context.Context, path string, values map[string]string) error
+	WriteKV(ctx context.Context, path string, values map[string]string) (time.Time, error)
 	DeleteKV(ctx context.Context, path string) error
 }
 
@@ -68,13 +69,18 @@ func (h *Handler) RestPutDockerHubCredential(c echo.Context) error {
 		}
 	}
 
-	ctx := c.Request().Context()
-	err := h.secrets.WriteKV(ctx, openbao.DockerHubPath,
+	storedAt, err := h.secrets.WriteKV(c.Request().Context(), openbao.DockerHubPath,
 		map[string]string{"username": req.Username, "token": req.Token})
 	if err != nil {
 		return secretStoreFailure(c, err)
 	}
-	return h.dockerHubCredentialStatus(c)
+	// Answered from what was just stored: reading it back could fail, or
+	// give another caller's account, after this one was stored.
+	status := model.CredentialStatus{Registered: true, Username: req.Username}
+	if !storedAt.IsZero() {
+		status.UpdatedAt = &storedAt
+	}
+	return c.JSON(http.StatusOK, status)
 }
 
 // credentialFieldProblem says what is wrong with one field of a credential,

@@ -329,10 +329,21 @@ func (c *Client) ReadKV(ctx context.Context, path string) (Secret, error) {
 }
 
 // WriteKV stores values at path of the KV v2 mount, in place of what was
-// there.
-func (c *Client) WriteKV(ctx context.Context, path string, values map[string]string) error {
-	_, err := c.do(ctx, http.MethodPost, "/v1/"+kvMount+"/data/"+path, map[string]any{"data": values})
-	return err
+// there, and returns when OpenBao says it stored them. The time is zero when
+// the answer does not say.
+func (c *Client) WriteKV(ctx context.Context, path string, values map[string]string) (time.Time, error) {
+	body, err := c.do(ctx, http.MethodPost, "/v1/"+kvMount+"/data/"+path, map[string]any{"data": values})
+	if err != nil {
+		return time.Time{}, err
+	}
+	var out struct {
+		Data struct {
+			CreatedTime time.Time `json:"created_time"`
+		} `json:"data"`
+	}
+	// The values are stored whatever the answer looks like.
+	_ = json.Unmarshal(body, &out)
+	return out.Data.CreatedTime, nil
 }
 
 // DeleteKV removes what is stored at path of the KV v2 mount, every version

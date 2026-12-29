@@ -16,15 +16,20 @@ import (
 	"github.com/ish-hcc/ai-agent-proto/internal/tools"
 )
 
-// memSecrets is a SecretStore kept in memory. A set err fails every call.
+// memSecrets is a SecretStore kept in memory. A set err fails every call, a
+// set readErr every read.
 type memSecrets struct {
-	values map[string]map[string]string
-	err    error
+	values  map[string]map[string]string
+	err     error
+	readErr error
 }
 
 func (m *memSecrets) ReadKV(_ context.Context, path string) (openbao.Secret, error) {
 	if m.err != nil {
 		return openbao.Secret{}, m.err
+	}
+	if m.readErr != nil {
+		return openbao.Secret{}, m.readErr
 	}
 	values, ok := m.values[path]
 	if !ok {
@@ -33,12 +38,12 @@ func (m *memSecrets) ReadKV(_ context.Context, path string) (openbao.Secret, err
 	return openbao.Secret{Values: values, UpdatedAt: time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC)}, nil
 }
 
-func (m *memSecrets) WriteKV(_ context.Context, path string, values map[string]string) error {
+func (m *memSecrets) WriteKV(_ context.Context, path string, values map[string]string) (time.Time, error) {
 	if m.err != nil {
-		return m.err
+		return time.Time{}, m.err
 	}
 	m.values[path] = values
-	return nil
+	return time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC), nil
 }
 
 func (m *memSecrets) DeleteKV(_ context.Context, path string) error {
@@ -172,6 +177,23 @@ func TestDockerHubCredentialWithoutAStore(t *testing.T) {
 				t.Errorf("%s when the store fails with %q = %d, want %d", method, err, rec.Code, want)
 			}
 		}
+	}
+}
+
+func TestPutDockerHubCredentialAnswersFromWhatItStored(t *testing.T) {
+	// OpenBao stops answering right after the account was stored.
+	secrets := &memSecrets{values: map[string]map[string]string{}, readErr: openbao.ErrUnavailable}
+	s := newCredentialServer(t, secrets)
+	rec := sendNodeJSON(s, http.MethodPut, "/aiapp/credentials/dockerhub", `{"username":"myaccount","token":"t"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s, want 200: the account was stored", rec.Code, rec.Body)
+	}
+	var st model.CredentialStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !st.Registered || st.Username != "myaccount" || st.UpdatedAt == nil {
+		t.Errorf("PUT answered %+v, want registered, the user name and a time", st)
 	}
 }
 

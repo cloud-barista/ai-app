@@ -377,7 +377,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_PARTNER_REC_URL` | `http://127.0.0.1:8092` | App | `/aiapp/partner/rec/*` 을 넘길 곳 (인프라 추천. 기본은 모의, 경희대 추천기는 `http://127.0.0.1:8094`) |
 | `AIAPP_KHU_REC_ADDR` | `127.0.0.1:8094` | Rec | 경희대 인프라 추천기가 듣는 주소 |
 | `AIAPP_APP_MCP_URL` | `http://127.0.0.1:8090/aiapp/mcp` | Engine | 엔진이 쓰는 AI-App MCP 서버 |
-| `AIAPP_AUTH_TOKEN` | | App, Engine, NL | 준비 상태·콘솔·Swagger 를 뺀 전 경로의 bearer 토큰. 비면 인증 꺼짐 |
+| `AIAPP_AUTH_TOKEN` | | App, Engine, NL | 준비 상태·콘솔·Swagger 를 뺀 전 경로의 bearer 토큰. 비면 인증이 꺼져, 포트에 닿는 누구나 전 경로를 쓸 수 있음(Docker Hub 계정 등록·삭제 포함). 개발용 호스트가 아니면 설정 |
 | `AIAPP_APP_TOKEN` | | Engine, NL | 엔진이 AI-App MCP 서버에 보내는 토큰 |
 | `AIAPP_ENGINE_APPROVAL_TOKEN` | | App, Engine | AI-Ops 승인 MCP 전용 토큰. 비면 승인 경로가 꺼짐. 쓰려면 `AIAPP_AUTH_TOKEN` 도 있어야 하고 서로 달라야 함 |
 | `AIAPP_ENGINE_APPLY_ENABLED` | `false` | Engine | 승인한 Revision 을 실제로 적용하는 도구를 엶. 승인 토큰이 필요함 |
@@ -401,7 +401,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | 쉼표로 나눈 출처: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. 뒤의 둘은 띄울 런타임이 아직 없어 기본으로 꺼 둠. 빠진 출처의 모델은 수집이 끝날 때마다 지움(`seed`, `manual` 은 지우지 않음) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | 출처마다(HF 는 태스크마다) 받는 모델 수 |
 | `AIAPP_VAULT_ADDR` | | App | 카탈로그 수집이 로그인할 Docker Hub 계정을 보관하는 OpenBao 주소. 계정이 있으면 로그인해서, Docker Hub 가 로그인하지 않은 요청에 보여 주는 100개를 넘겨 Docker Model Runner 모델을 읽음. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풂. 계정은 `PUT /aiapp/credentials/dockerhub` 로 등록. compose 에서는 자기 `openbao` 서비스로 고정. 비어 있거나 OpenBao 가 응답하지 않거나 계정이 없으면 로그인 없이 읽음 |
-| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | 그 OpenBao 의 unseal 키와 루트 토큰을 두는 폴더. 같은 폴더에 만드는 RSA 키 쌍으로 암호화해 둠. OpenBao 데이터와 함께 백업해야 함(한쪽만으로는 열 수 없음) |
+| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | 그 OpenBao 의 unseal 키와 루트 토큰을 두는 폴더. 같은 폴더에 만드는 RSA 키 쌍으로 암호화해 둠. 폴더를 통째로 읽을 수 있으면 OpenBao 를 열 수 있음. OpenBao 데이터와 함께 백업해야 함(한쪽만으로는 열 수 없음) |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | 업로드한 응용, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | 업로드 크기 상한 (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | `/api` 없는 Semaphore 주소. 비면 실제 배포가 Semaphore 단계에서 실패 |

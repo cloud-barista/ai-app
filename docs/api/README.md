@@ -526,8 +526,11 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 - `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다.
   `PUT /aiapp/credentials/dockerhub` 로 Docker Hub 계정을 등록해 두면 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai`
   네임스페이스의 저장소를 전부 읽습니다. 계정을 읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
-- 계정은 AI-App 의 OpenBao(`AIAPP_VAULT_ADDR`)에 둡니다. 이 OpenBao 는 AI-App 이 직접 초기화하고 재시작 때마다 봉인을 풀므로 따로 실행할
-  것이 없습니다. OpenBao 가 설정돼 있지 않거나 응답하지 않으면 계정 API 는 `503` 입니다. 요청 본문에 토큰이 들어가므로 같은 호스트에서
+- 계정은 AI-App 의 OpenBao(`AIAPP_VAULT_ADDR`)에 둡니다. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풀므로 따로 실행할 것이
+  없습니다. 봉인은 AI-App 이 시작할 때 풀고, OpenBao 만 재시작된 경우에는 그 뒤 처음으로 계정을 읽거나 쓸 때(계정 API 호출이나 다음
+  수집) 풉니다. 그 사이에는 봉인된 채로 있습니다. OpenBao 가 설정돼 있지 않거나 응답하지 않으면 계정 API 는 `503` 입니다.
+- 계정 API 도 다른 관리 API 처럼 `AIAPP_AUTH_TOKEN` 으로 막습니다. 이 값이 비어 있으면 인증이 꺼져, 포트에 닿는 누구나 계정을 바꾸거나
+  지울 수 있습니다(토큰을 읽어 갈 수는 없습니다). 개발용 호스트가 아니면 설정합니다. 요청 본문에 토큰이 들어가므로 같은 호스트에서
   부르거나 TLS 뒤에서 부릅니다. 예:
 
   ```bash
