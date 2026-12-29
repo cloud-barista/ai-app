@@ -159,6 +159,43 @@ func TestOneRunAtATime(t *testing.T) {
 	waitIdle(t, r)
 }
 
+func TestStartHoldsOffEveryRunUntilItsWaitIsOver(t *testing.T) {
+	src := &fakeSource{name: model.OriginNGC}
+	r, _, _ := newTestRunner([]Source{src}, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	waited := make(chan context.Context, 1)
+	r.SetBeforeFirstRun(func(ctx context.Context) {
+		waited <- ctx
+		<-release
+	})
+	r.Start(ctx)
+
+	if !r.Status().Running {
+		t.Error("status while Start waits: running = false")
+	}
+	if r.Trigger() {
+		t.Error("Trigger while Start waits = true, want refused: it would run ahead of what is waited for")
+	}
+	if got := <-waited; got != ctx {
+		t.Error("the wait did not get the context of Start")
+	}
+	if src.calls.Load() != 0 {
+		t.Errorf("fetches while Start waits = %d, want 0", src.calls.Load())
+	}
+
+	close(release)
+	waitIdle(t, r)
+	if src.calls.Load() != 1 {
+		t.Errorf("fetches after the wait = %d, want the first run", src.calls.Load())
+	}
+	if !r.Trigger() {
+		t.Error("Trigger after the first run = false, want started")
+	}
+	waitIdle(t, r)
+}
+
 func TestStartRunsAtOnceAndOnTheInterval(t *testing.T) {
 	src := &fakeSource{name: model.OriginNGC}
 	r, _, _ := newTestRunner([]Source{src}, 20*time.Millisecond)

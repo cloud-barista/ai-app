@@ -151,6 +151,8 @@ type Runner struct {
 	// base is the context runs started by Trigger use, so that they outlive
 	// the request that asked for them and end with the service.
 	base context.Context
+	// beforeFirst, when set, is waited for before the first run of Start.
+	beforeFirst func(ctx context.Context)
 }
 
 // NewRunner builds a Runner over store that checks each source with
@@ -179,18 +181,42 @@ func (r *Runner) SetChecker(check Checker) {
 	r.mu.Unlock()
 }
 
+// SetBeforeFirstRun makes Start wait for wait to return before its first
+// run, for something a source needs that is not ready at once. The wait
+// counts as that run being in progress, so that Trigger does not start one
+// ahead of it. Call it before Start.
+func (r *Runner) SetBeforeFirstRun(wait func(ctx context.Context)) {
+	r.mu.Lock()
+	r.beforeFirst = wait
+	r.mu.Unlock()
+}
+
 // Start runs every source once in the background and then on the schedule
 // until ctx ends: every interval while some source is reachable, sooner while
 // none is. A scheduled run that finds one in progress is skipped.
 func (r *Runner) Start(ctx context.Context) {
 	r.mu.Lock()
 	r.base = ctx
+	wait := r.beforeFirst
+	held := wait != nil
+	if held {
+		r.running = true
+	}
 	r.mu.Unlock()
 
 	go func() {
 		offlineRuns := 0
 		for {
-			reached, err := r.run(ctx)
+			var reached bool
+			var err error
+			if held {
+				// running is set since Start, so nothing came in between.
+				held = false
+				wait(ctx)
+				reached = r.runAll(ctx)
+			} else {
+				reached, err = r.run(ctx)
+			}
 			switch {
 			case errors.Is(err, ErrRunning):
 				log.Info().Msg("Skipped a scheduled catalog sync: one is already running")

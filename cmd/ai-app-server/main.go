@@ -226,23 +226,29 @@ func main() {
 		Secrets:    secrets,
 	})
 	rest.MarkReady()
-	go func() {
-		// The first run of the sync waits a moment for OpenBao: a run that
-		// starts before it is unsealed lists Docker Hub anonymously, and
-		// what that leaves out is marked stale until the next run.
-		ready := bao == nil
+	// OpenBao is brought up at the start, and for as long as it takes.
+	waitForOpenBao := func(ctx context.Context) {
+		first, cancel := context.WithTimeout(ctx, openBaoStartupWait)
+		ready := bao.WaitReady(first)
+		cancel()
 		if !ready {
-			first, cancel := context.WithTimeout(syncCtx, openBaoStartupWait)
-			ready = bao.WaitReady(first)
-			cancel()
+			go bao.WaitReady(ctx)
 		}
+	}
+	switch {
+	case bao == nil:
 		if syncRunner != nil {
 			syncRunner.Start(syncCtx)
 		}
-		if !ready {
-			bao.WaitReady(syncCtx)
-		}
-	}()
+	case syncRunner == nil:
+		go waitForOpenBao(syncCtx)
+	default:
+		// The first run of the sync waits a moment for OpenBao: a run that
+		// starts before it is unsealed lists Docker Hub anonymously, and
+		// what that leaves out is marked stale until the next run.
+		syncRunner.SetBeforeFirstRun(waitForOpenBao)
+		syncRunner.Start(syncCtx)
+	}
 
 	go func() {
 		log.Info().Int("port", server.Port()).Str("basePath", rest.BasePath).
