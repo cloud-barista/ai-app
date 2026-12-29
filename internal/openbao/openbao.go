@@ -44,6 +44,8 @@ var (
 	// for it: something else initialized it, or the key store was lost.
 	ErrForeign = errors.New("OpenBao is initialized, but AI-App holds no unseal key for it: " +
 		"it was initialized by something else, or the key store was lost")
+	// ErrClosed means Close was called: AI-App is shutting down.
+	ErrClosed = errors.New("the OpenBao client is closed")
 )
 
 // maxBody bounds a response body read into memory.
@@ -52,12 +54,23 @@ const maxBody = 1 << 20
 // retryInterval is how long WaitReady waits between two attempts.
 const retryInterval = 3 * time.Second
 
+// Bounds of the one step that must not be cut short, from the request that
+// initializes OpenBao to its unseal key being saved.
+const (
+	initTimeout    = 30 * time.Second
+	saveAttempts   = 3
+	saveRetryDelay = 200 * time.Millisecond
+)
+
 // Keys is where a Client keeps what the initialization of OpenBao gives. A
 // KeyStore is one.
 type Keys interface {
 	// Check reports whether a Save would succeed.
 	Check() error
+	// Save keeps the two in place of any saved before.
 	Save(unsealKey, rootToken string) error
+	// Clear removes what was saved. Nothing saved is not an error.
+	Clear() error
 	// Load returns ErrNoKeys when nothing was saved.
 	Load() (unsealKey, rootToken string, err error)
 }
@@ -75,21 +88,49 @@ type Secret struct {
 type Client struct {
 	addr string
 	http *http.Client
-	keys Keys
+	// initHTTP sends the request that initializes OpenBao. It has no timeout
+	// of its own: initTimeout bounds that request.
+	initHTTP *http.Client
+	keys     Keys
 
-	// mu guards token and lets one caller at a time bring OpenBao up.
+	// mu guards token and closed, and lets one caller at a time bring
+	// OpenBao up.
 	mu sync.Mutex
 	// token is the root token. Empty until OpenBao was found ready.
 	token string
+	// closed is set by Close.
+	closed bool
 }
 
 // New returns a client for the OpenBao at addr that keeps its unseal key in
 // keys.
 func New(addr string, keys Keys) *Client {
 	return &Client{
-		addr: strings.TrimRight(addr, "/"),
-		http: &http.Client{Timeout: 10 * time.Second},
-		keys: keys,
+		addr:     strings.TrimRight(addr, "/"),
+		http:     &http.Client{Timeout: 10 * time.Second},
+		initHTTP: &http.Client{},
+		keys:     keys,
+	}
+}
+
+// Close waits up to timeout for the call in progress, an initialization of
+// OpenBao and the saving of its unseal key for one, and makes every later
+// call fail with ErrClosed. It reports whether nothing was left in progress.
+// Call it before the Keys are closed and the process ends: an OpenBao that
+// was initialized and whose key was not saved cannot be opened.
+func (c *Client) Close(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
@@ -134,6 +175,9 @@ func (c *Client) Prepare(ctx context.Context) error {
 
 func (c *Client) prepare(ctx context.Context) error {
 	c.token = ""
+	if c.closed {
+		return ErrClosed
+	}
 	state, err := c.sealStatus(ctx)
 	if err != nil {
 		return err
@@ -147,15 +191,11 @@ func (c *Client) prepare(ctx context.Context) error {
 		}
 		if _, _, err := c.keys.Load(); err == nil {
 			log.Warn().Str("openbao", c.addr).Msg("OpenBao is new although an unseal key is stored: " +
-				"its data was lost. It is initialized again and the secrets it held are gone")
+				"its data was lost. It is initialized again, its key replaces the stored one, " +
+				"and the secrets it held are gone")
 		}
-		unsealKey, rootToken, err := c.initialize(ctx)
-		if err != nil {
-			return fmt.Errorf("initializing OpenBao: %w", err)
-		}
-		if err := c.keys.Save(unsealKey, rootToken); err != nil {
-			return fmt.Errorf("OpenBao was initialized but its unseal key was not saved, so it cannot be "+
-				"unsealed again: empty its data folder and start over: %w", err)
+		if err := c.initializeAndSave(ctx); err != nil {
+			return err
 		}
 		log.Info().Str("openbao", c.addr).Msg("OpenBao was initialized, and its unseal key and root token were stored")
 		state.Sealed = true
@@ -182,6 +222,38 @@ func (c *Client) prepare(ctx context.Context) error {
 	return nil
 }
 
+// initializeAndSave initializes OpenBao and saves the unseal key it gives.
+// OpenBao gives that key once, so the step does not end with ctx: a caller
+// that hangs up after OpenBao was initialized and before its key was saved
+// would leave an OpenBao nothing can open.
+func (c *Client) initializeAndSave(ctx context.Context) error {
+	// initTimeout alone bounds the request: the timeout of the other calls
+	// is shorter than a slow disk may take, and giving up on an OpenBao that
+	// goes on to finish loses its key.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), initTimeout)
+	defer cancel()
+	unsealKey, rootToken, err := c.initialize(ctx)
+	if err != nil {
+		return fmt.Errorf("initializing OpenBao: %w", err)
+	}
+	for attempt := 1; ; attempt++ {
+		if err = c.keys.Save(unsealKey, rootToken); err == nil {
+			return nil
+		}
+		if attempt == saveAttempts {
+			// A key stored before opens nothing anymore: better none than
+			// one that is refused from then on.
+			if clearErr := c.keys.Clear(); clearErr != nil {
+				log.Error().Err(clearErr).Str("openbao", c.addr).
+					Msg("The unseal key stored before could not be removed: OpenBao will refuse it")
+			}
+			return fmt.Errorf("OpenBao was initialized but its unseal key was not saved, so it cannot be "+
+				"unsealed again: empty its data folder and start over: %w", err)
+		}
+		time.Sleep(saveRetryDelay)
+	}
+}
+
 // sealState is the part of GET /v1/sys/seal-status that is used.
 type sealState struct {
 	Initialized bool `json:"initialized"`
@@ -206,7 +278,7 @@ func (c *Client) sealStatus(ctx context.Context) (sealState, error) {
 // initialize initializes OpenBao with one unseal key, which is what lets
 // AI-App unseal it with nobody present.
 func (c *Client) initialize(ctx context.Context) (unsealKey, rootToken string, err error) {
-	status, body, err := c.call(ctx, http.MethodPost, "/v1/sys/init", "",
+	status, body, err := c.send(ctx, c.initHTTP, http.MethodPost, "/v1/sys/init", "",
 		map[string]int{"secret_shares": 1, "secret_threshold": 1})
 	if err != nil {
 		return "", "", err
@@ -366,6 +438,9 @@ func (c *Client) do(ctx context.Context, method, path string, payload any) ([]by
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for attempt := 0; ; attempt++ {
+		if c.closed {
+			return nil, ErrClosed
+		}
 		if c.token == "" {
 			if err := c.prepare(ctx); err != nil {
 				return nil, err
@@ -398,6 +473,11 @@ func (c *Client) do(ctx context.Context, method, path string, payload any) ([]by
 // call sends one request and returns the status and the body. token may be
 // empty. An OpenBao that gives no answer is ErrUnavailable.
 func (c *Client) call(ctx context.Context, method, path, token string, payload any) (int, []byte, error) {
+	return c.send(ctx, c.http, method, path, token, payload)
+}
+
+// send is call with the HTTP client to send with.
+func (c *Client) send(ctx context.Context, client *http.Client, method, path, token string, payload any) (int, []byte, error) {
 	var reader io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -416,7 +496,7 @@ func (c *Client) call(ctx context.Context, method, path, token string, payload a
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w (%s)", ErrUnavailable, c.addr)
 	}

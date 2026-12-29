@@ -33,7 +33,7 @@ const secretsUnset = "Credentials are not available: set AIAPP_VAULT_ADDR to the
 func secretStoreFailure(c echo.Context, err error) error {
 	switch {
 	case errors.Is(err, openbao.ErrUnavailable), errors.Is(err, openbao.ErrSealed),
-		errors.Is(err, openbao.ErrDenied), errors.Is(err, openbao.ErrForeign):
+		errors.Is(err, openbao.ErrDenied), errors.Is(err, openbao.ErrForeign), errors.Is(err, openbao.ErrClosed):
 		return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: err.Error()})
 	}
 	return c.JSON(http.StatusBadGateway, model.SimpleMsg{Message: "OpenBao failed: " + err.Error()})

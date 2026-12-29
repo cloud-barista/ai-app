@@ -40,6 +40,12 @@ const shutdownTimeout = 10 * time.Second
 // openBaoStartupWait bounds how long the first catalog sync waits for OpenBao.
 const openBaoStartupWait = 30 * time.Second
 
+// openBaoShutdownWait bounds the wait at shutdown for an OpenBao call in
+// progress. An initialization comes after a status call of up to 10 seconds
+// and may itself take 30, and it must get to save the unseal key it is given
+// before the key store is closed.
+const openBaoShutdownWait = 45 * time.Second
+
 // nodeDeployShutdownTimeout bounds the wait for running node deployments at
 // shutdown. Each stops its Semaphore task and deletes the SSH key it
 // registered, which may take up to a minute when Semaphore is slow.
@@ -244,6 +250,11 @@ func main() {
 			Str("partnerRecUrl", cfg.PartnerRec.URL).Msg("Starting server")
 		if err := server.Start(); err != nil {
 			log.Error().Err(err).Msg("Server stopped unexpectedly")
+			// As at shutdown: an initialization in progress gets to save
+			// its unseal key.
+			if bao != nil && !bao.Close(openBaoShutdownWait) {
+				log.Error().Msg("An OpenBao call was still in progress at exit")
+			}
 			os.Exit(1)
 		}
 	}()
@@ -252,6 +263,9 @@ func main() {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
 	stopSync()
+	// Beside the rest of the shutdown, which is given longer than this.
+	baoClosed := make(chan bool, 1)
+	go func() { baoClosed <- bao == nil || bao.Close(openBaoShutdownWait) }()
 
 	// Node deployments are shut down whether or not the HTTP server stopped
 	// cleanly: each deletes the SSH key it registered in Semaphore.
@@ -261,6 +275,9 @@ func main() {
 	deployCtx, cancelDeploy := context.WithTimeout(context.Background(), nodeDeployShutdownTimeout)
 	deployErr := nodeDeployService.Shutdown(deployCtx)
 	cancelDeploy()
+	if !<-baoClosed {
+		log.Error().Msg("An OpenBao call was still in progress at shutdown")
+	}
 	if serverErr != nil {
 		log.Error().Err(serverErr).Msg("Graceful shutdown failed")
 	}

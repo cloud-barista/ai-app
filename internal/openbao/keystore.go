@@ -137,6 +137,15 @@ func (s *KeyStore) Save(unsealKey, rootToken string) error {
 	return nil
 }
 
+// Clear removes the unseal key and the root token. Nothing kept is not an
+// error.
+func (s *KeyStore) Clear() error {
+	if err := s.db.Delete(&openBaoInit{}, 1).Error; err != nil {
+		return fmt.Errorf("removing the unseal key: %w", err)
+	}
+	return nil
+}
+
 // Load returns the unseal key and the root token, or ErrNoKeys.
 func (s *KeyStore) Load() (unsealKey, rootToken string, err error) {
 	var row openBaoInit

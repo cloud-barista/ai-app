@@ -173,3 +173,24 @@ func TestKeyStoreCheckFailsWhenTheFileCannotBeWritten(t *testing.T) {
 		t.Error("Check passed on a SQLite file that cannot be written")
 	}
 }
+
+func TestKeyStoreClearRemovesTheKeys(t *testing.T) {
+	store, err := openKeyStore(t.TempDir(), testKeyBits)
+	if err != nil {
+		t.Fatalf("openKeyStore: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Clear(); err != nil {
+		t.Fatalf("Clear of nothing: %v", err)
+	}
+	if err := store.Save("unseal", "root"); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := store.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if _, _, err := store.Load(); !errors.Is(err, ErrNoKeys) {
+		t.Errorf("Load after Clear = %v, want ErrNoKeys", err)
+	}
+}
