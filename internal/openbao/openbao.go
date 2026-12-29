@@ -199,6 +199,10 @@ func (c *Client) prepare(ctx context.Context) error {
 		}
 		log.Info().Str("openbao", c.addr).Msg("OpenBao was initialized, and its unseal key and root token were stored")
 		state.Sealed = true
+	} else if state.Threshold != 1 || state.Shares != 1 {
+		// AI-App initializes with one unseal key. Another number means
+		// something else initialized this OpenBao: the key is not sent to it.
+		return ErrForeign
 	}
 
 	unsealKey, rootToken, err := c.keys.Load()
@@ -258,6 +262,9 @@ func (c *Client) initializeAndSave(ctx context.Context) error {
 type sealState struct {
 	Initialized bool `json:"initialized"`
 	Sealed      bool `json:"sealed"`
+	// Threshold and Shares are how many unseal keys open it, out of how many.
+	Threshold int `json:"t"`
+	Shares    int `json:"n"`
 }
 
 func (c *Client) sealStatus(ctx context.Context) (sealState, error) {

@@ -25,11 +25,16 @@ type fakeBao struct {
 	secrets     map[string]map[string]any
 	inits       int
 	unseals     int
+	// unsealPosts counts every unseal request, refused ones too.
+	unsealPosts int
 	// onInit, when set, is called once OpenBao is initialized and before it
 	// answers.
 	onInit func()
 	// refuseInit makes the initialization fail.
 	refuseInit bool
+	// threshold and shares are what an initialized OpenBao reports; zero
+	// stands for the one key AI-App initializes with.
+	threshold, shares int
 }
 
 func newFakeBao() *fakeBao {
@@ -65,7 +70,11 @@ func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.URL.Path == "/v1/sys/seal-status":
-		reply(http.StatusOK, map[string]bool{"initialized": f.initialized, "sealed": f.sealed})
+		t, n := 0, 0
+		if f.initialized {
+			t, n = max(f.threshold, 1), max(f.shares, 1)
+		}
+		reply(http.StatusOK, map[string]any{"initialized": f.initialized, "sealed": f.sealed, "t": t, "n": n})
 		return
 	case r.URL.Path == "/v1/sys/init":
 		if f.initialized || f.refuseInit {
@@ -82,6 +91,7 @@ func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusOK, map[string]any{"keys_base64": []string{f.unsealKey}, "root_token": f.rootToken})
 		return
 	case r.URL.Path == "/v1/sys/unseal":
+		f.unsealPosts++
 		if body["key"] != f.unsealKey {
 			reply(http.StatusBadRequest, nil)
 			return
@@ -266,6 +276,27 @@ func TestClientReportsTheFailedSaveWhenTheOldKeyCannotBeRemovedEither(t *testing
 	keys.saveErr, keys.clearErr = saveErr, errors.New("read-only")
 	if err := c.Prepare(ctx); !errors.Is(err, saveErr) {
 		t.Errorf("Prepare = %v, want the failure to save the new key", err)
+	}
+}
+
+func TestClientSendsNoKeyToAnOpenBaoThatNeedsMoreThanOne(t *testing.T) {
+	ctx := context.Background()
+	keys := &memKeys{}
+	c, bao := newTestClient(t, keys)
+	if err := c.Prepare(ctx); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+
+	// Sealed again, and now reporting two keys out of three.
+	bao.mu.Lock()
+	bao.sealed, bao.threshold, bao.shares = true, 2, 3
+	posts := bao.unsealPosts
+	bao.mu.Unlock()
+	if err := c.Prepare(ctx); !errors.Is(err, ErrForeign) {
+		t.Errorf("Prepare = %v, want ErrForeign", err)
+	}
+	if bao.unsealPosts != posts {
+		t.Error("the unseal key was sent")
 	}
 }
 
