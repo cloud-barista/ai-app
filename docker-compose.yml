@@ -163,7 +163,7 @@ services:
       # encrypted, in the key folder. With no account registered, or while
       # OpenBao does not answer, the listing is anonymous and Docker Hub stops
       # it at 100 repositories.
-      AIAPP_VAULT_ADDR: "http://openbao:8200"
+      AIAPP_VAULT_ADDR: "${AIAPP_VAULT_ADDR-http://openbao:8200}"
       AIAPP_VAULT_KEY_DIR: "/app/data/vault-keys"
 
     # The archive is the first-year deliverable and the second-year input, so it
