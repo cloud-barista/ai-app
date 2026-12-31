@@ -28,9 +28,12 @@ const (
 	clientName    = "ai-mcmp-mcp-client"
 	clientVersion = "0.1.0"
 
-	// connectTimeout bounds a connection attempt made outside of a run, where
-	// no caller context exists to bound it.
+	// connectTimeout bounds making sure of a session, the wait for another
+	// caller that is connecting included, whatever context the caller has.
 	connectTimeout = 10 * time.Second
+	// pingTimeout bounds asking a session whether it still answers, so that a
+	// new connection gets its part of connectTimeout.
+	pingTimeout = 4 * time.Second
 )
 
 // ErrUnavailable is returned when the MCP server cannot be reached.
@@ -79,6 +82,11 @@ type Client struct {
 	display    string
 	httpClient *http.Client
 
+	// connecting is held while a connection is made. It is a channel so that
+	// the wait for it ends with the context of the caller; mu is never held
+	// during a network call.
+	connecting chan struct{}
+
 	mu          sync.Mutex
 	session     *mcp.ClientSession
 	definitions []tools.Definition
@@ -99,6 +107,7 @@ func NewNamed(name, endpoint, token string) *Client {
 		endpoint:   endpoint,
 		display:    redact.URL(endpoint),
 		httpClient: &http.Client{Transport: namespaceTransport{base: http.DefaultTransport, token: token}},
+		connecting: make(chan struct{}, 1),
 	}
 }
 
@@ -106,35 +115,44 @@ func NewNamed(name, endpoint, token string) *Client {
 func (c *Client) Endpoint() string { return c.endpoint }
 
 // Prepare makes sure a live session exists before a run. A session that no
-// longer answers is dropped and replaced once.
+// longer answers is dropped and replaced once. It returns within
+// connectTimeout, or when ctx ends.
 func (c *Client) Prepare(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
 
-	if c.session != nil {
-		if err := c.session.Ping(ctx, nil); err == nil {
+	if session := c.current(); session != nil {
+		pingCtx, stop := context.WithTimeout(ctx, pingTimeout)
+		err := session.Ping(pingCtx, nil)
+		stop()
+		if err == nil {
 			return nil
 		}
 		log.Warn().Str("endpoint", c.display).Msg("MCP session stopped answering, reconnecting")
-		c.dropLocked()
+		c.drop(session)
 	}
-	return c.connectLocked(ctx)
+	return c.connect(ctx)
 }
 
 // Definitions returns the cached tool list, connecting once if there is none.
 func (c *Client) Definitions() []tools.Definition {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.session == nil {
+	if c.current() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 		defer cancel()
-		if err := c.connectLocked(ctx); err != nil {
+		if err := c.connect(ctx); err != nil {
 			log.Warn().Err(err).Str("endpoint", c.display).Msg("Failed to read the MCP tool list")
 			return nil
 		}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.definitions
+}
+
+func (c *Client) current() *mcp.ClientSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.session
 }
 
 // DryRun reports the dry-run state the AI-App service announced at initialize.
@@ -174,9 +192,7 @@ func (c *Client) Grade(name string) tools.Grade {
 // the server, so repeating it is not safe. The session is dropped instead, and
 // the next run reconnects.
 func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMessage) (any, error) {
-	c.mu.Lock()
-	session := c.session
-	c.mu.Unlock()
+	session := c.current()
 	if session == nil {
 		return nil, fmt.Errorf("%w: not connected", ErrUnavailable)
 	}
@@ -186,11 +202,7 @@ func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMess
 	}
 	result, err := session.CallTool(WithNamespace(ctx, nsID), &mcp.CallToolParams{Name: name, Arguments: input})
 	if err != nil {
-		c.mu.Lock()
-		if c.session == session {
-			c.dropLocked()
-		}
-		c.mu.Unlock()
+		c.drop(session)
 		return nil, fmt.Errorf("%w: tools/call %s: %s", ErrUnavailable, name, redact.Error(err, c.endpoint))
 	}
 
@@ -207,16 +219,45 @@ func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMess
 // Close ends the session, if any.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.session == nil {
+	session := c.session
+	c.session = nil
+	c.mu.Unlock()
+	if session == nil {
 		return nil
 	}
-	err := c.session.Close()
-	c.session = nil
-	return err
+	return session.Close()
 }
 
-func (c *Client) connectLocked(ctx context.Context) error {
+// connect makes a session unless there is one. One caller connects at a time;
+// the others wait for it, until ctx ends, and take the session it made.
+func (c *Client) connect(ctx context.Context) error {
+	late := func() error { return fmt.Errorf("%w: connect %s: %w", ErrUnavailable, c.display, ctx.Err()) }
+	select {
+	case c.connecting <- struct{}{}:
+	case <-ctx.Done():
+		return late()
+	}
+	// The SDK takes seconds more to give a connection up once ctx ended.
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-c.connecting }()
+		if c.current() != nil {
+			done <- nil
+			return
+		}
+		done <- c.open(ctx)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return late()
+	}
+}
+
+// open connects and keeps the session with its tool list. The caller holds
+// connecting.
+func (c *Client) open(ctx context.Context) error {
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:   c.endpoint,
 		HTTPClient: c.httpClient,
@@ -250,21 +291,26 @@ func (c *Client) connectLocked(ctx context.Context) error {
 		dryRun, _ = init.Meta[mcpserver.MetaDryRun].(bool)
 	}
 
+	c.mu.Lock()
 	c.session = session
 	c.definitions = definitions
 	c.grades = grades
 	c.dryRun = dryRun
+	c.mu.Unlock()
 
 	log.Info().Str("endpoint", c.display).Int("tools", len(definitions)).Bool("dryRun", dryRun).
 		Msg("Connected to the MCP server")
 	return nil
 }
 
-func (c *Client) dropLocked() {
-	if c.session != nil {
-		_ = c.session.Close()
+// drop forgets session, unless another one replaced it.
+func (c *Client) drop(session *mcp.ClientSession) {
+	c.mu.Lock()
+	if c.session == session {
+		c.session = nil
 	}
-	c.session = nil
+	c.mu.Unlock()
+	_ = session.Close()
 }
 
 // textOf joins the text contents of a tool result. The AI-App server returns
