@@ -919,6 +919,11 @@ func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDe
 	if err := writeStageFile(filepath.Join(dir, ComposeFile), []byte(rendered), stageFilePerm); err != nil {
 		return "", err
 	}
+	if apiKey != "" {
+		if err := writeStageFile(filepath.Join(dir, compose.APIKeyFile), compose.APIKeyMiddleware, stageFilePerm); err != nil {
+			return "", err
+		}
+	}
 	if err := writeStageFile(filepath.Join(dir, EnvFile), envFileContent(id, req.Inference.Env), stageFilePerm); err != nil {
 		return "", err
 	}

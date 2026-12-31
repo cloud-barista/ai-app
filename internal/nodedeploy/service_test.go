@@ -1374,6 +1374,13 @@ func TestVLLMDeploymentGetsAnAPIKeyInItsEnvironment(t *testing.T) {
 	if err != nil || !strings.Contains(string(staged), vm1.APIKey) {
 		t.Errorf("staged compose = %v, want the key", err)
 	}
+	middleware, err := os.ReadFile(filepath.Join(vm1.StageDir, compose.APIKeyFile))
+	if err != nil || string(middleware) != string(compose.APIKeyMiddleware) {
+		t.Errorf("staged middleware = %v, want the file the compose file mounts", err)
+	}
+	if list, err := os.ReadFile(filepath.Join(vm1.StageDir, ManifestFile)); err != nil || !strings.Contains(string(list), compose.APIKeyFile+"\n") {
+		t.Errorf("staged file list = %q, %v, want the middleware in it", list, err)
+	}
 
 	f.runner.mu.Lock()
 	runs := append([]semaphore.RunSpec(nil), f.runner.runs...)

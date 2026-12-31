@@ -65,7 +65,7 @@ API 는 두 층입니다. **관리 API** 는 AI-App 서버 하나가 열고, 무
 |---|---|---|---|
 | 관리 API | `http://<AI-App 호스트>:8090/aiapp/...` (9절 목록) | `Authorization: Bearer <토큰>` (5절). `readyz`·Swagger·콘솔은 토큰 없이 | AI-Web, ETRI 스크립트, MCP 클라이언트 |
 | Swagger | `http://<AI-App 호스트>:8090/aiapp/api/index.html` | 없음 (화면에서 Authorize 로 토큰을 넣고 바로 불러 볼 수 있음) | 개발자 |
-| 추론 서비스 (vLLM) | `http://<노드>:8000/v1` (OpenAI 호환: `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`) | `/v1/*` 는 `Authorization: Bearer <apiKey>`, 없거나 틀리면 `401`. `apiKey` 는 `GET /aiapp/endpoints` 에서 받음. `/health` 는 키 없이 열림 | 응용, 포털 |
+| 추론 서비스 (vLLM) | `http://<노드>:8000/v1` (OpenAI 호환: `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`) | 모든 경로에 `Authorization: Bearer <apiKey>`, 없거나 틀리면 `401`(`/invocations`·`/pooling`·`/score`·`/rerank` 도). `apiKey` 는 `GET /aiapp/endpoints` 에서 받음. `/health` 와 `/metrics` 만 키 없이 열림 | 응용, 포털 |
 | 추론 서비스 (Ollama) | `http://<노드>:11434` (Ollama API `/api/*`), `http://<노드>:11434/v1` (OpenAI 호환) | 없음 (Ollama 에는 API 키 기능이 없음) | 응용, 포털 |
 | 응용 | `http://<노드>:<응용 포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체의 로그인 | 사람 (브라우저), 응용 API |
 
@@ -633,7 +633,7 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 | `targets[].sshUser` | 생략 가능. 1~32자, `[a-z_][a-z0-9_-]*`, 어기면 `400`. 주면 그 노드의 Semaphore 인벤토리에 CB-Tumblebug 의 사용자(`nodeUserName`) 대신 이 사용자를 쓰고, 아래의 사용자 시도를 하지 않음(`nodes[].sshUserSource: request`). 빼면 AI-App 이 SSH 인증을 해 보고 사용자를 고름(아래). SSH 키는 어느 쪽이든 CB-Tumblebug 이 가진 키. 실제로 접속한 사용자는 `nodes[].sshUser` 와 `nodes[].steps[].sshUser`(`GET .../logs` 의 단계에도)에 남고, `nodes[].node.user` 는 CB-Tumblebug 이 알려 준 사용자 그대로. 같은 배포의 `DELETE`(compose-down)도 배포 때 남긴 사용자로 접속함 |
 | `inference.runtimeId` | 빼면 아티팩트의 첫 런타임 |
 | `inference.gpu` | 빼면 노드 스펙의 `acceleratorType` 이 `gpu` 인지로 정함. 스펙을 못 읽으면 `false` 이고 `notes` 에 이유. `true` 로 정해지면 런타임이 GPU 위에 있는지 확인하고, 아니면 노드가 `failed`(7절 헬스) |
-| `inference.apiKey` | vLLM 의 API 키. 생략 가능. 16~128자, `[A-Za-z0-9._~-]`, 어기면 `400`. 빼면 그 노드에 같은 런타임으로 앞서 배포한 기록의 키를 그대로 쓰고, 없으면 AI-App 이 난수 32자(16진수)를 만듦. 대상 노드가 여럿이면 준 키는 모든 노드에 같고, 만든 키는 노드마다 다름. vLLM 에는 컨테이너 환경 변수 `VLLM_API_KEY` 로 넘겨 `docker ps`·프로세스 인자에 안 보임. 배포 기록(`nodes[].apiKey`, `nodes[].compose`)과 노드의 compose 파일에 **평문으로** 남음. `inference.env` 에 `VLLM_API_KEY` 를 넣으면 `400`. Ollama 는 키 기능이 없어 주면 `400` |
+| `inference.apiKey` | vLLM 의 API 키. 생략 가능. 16~128자, `[A-Za-z0-9._~-]`, 어기면 `400`. 빼면 그 노드에 같은 런타임으로 앞서 배포한 기록의 키를 그대로 쓰고, 없으면 AI-App 이 난수 32자(16진수)를 만듦. 대상 노드가 여럿이면 준 키는 모든 노드에 같고, 만든 키는 노드마다 다름. vLLM 에는 컨테이너 환경 변수 `VLLM_API_KEY` 로 넘겨 `docker ps`·프로세스 인자에 안 보임. `/v1` 밖의 경로도 키를 요구하도록 `aiapp_require_key.py` 를 노드에 같이 두고 `--middleware` 로 붙임. vLLM 의 Rust 프런트엔드(`VLLM_USE_RUST_FRONTEND=1`)는 `--middleware` 를 받지 않아 쓸 수 없음. 배포 기록(`nodes[].apiKey`, `nodes[].compose`)과 노드의 compose 파일에 **평문으로** 남음. `inference.env` 에 `VLLM_API_KEY` 를 넣으면 `400`. Ollama 는 키 기능이 없어 주면 `400` |
 | `inference.args` | 런타임 명령 뒤에 붙는 인자. vLLM 이면 서비스가 넣는 `--model`·`--port` 와 카탈로그 아티팩트의 `runtimes[].args` 가 먼저 오고 그 뒤에 붙음. 같은 플래그가 되풀이되면 vLLM 은 마지막 값을 써서 요청이 카탈로그 인자를 덮어씀. 예 `["--max-model-len", "16384"]`. 32개까지, 하나에 1~256자, 제어 문자·줄바꿈 불가, `--model`·`--port`·`--host` 는 `400`. Ollama 는 받지 않아 `400` |
 | `app.version` | 빼거나 `0` 이면 최신 버전 |
 | `app.ports` | 이 배포에서만 업로드 때의 `ports` 를 바꿈 |

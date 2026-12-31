@@ -170,7 +170,7 @@ curl -sS -H "$AUTH" -H 'Content-Type: application/json' "$AIAPP_URL/deployments"
 - 세 노드를 한 요청에 넣을 수도 있지만(`targets` 여러 개), 모델이 노드마다 달라 위처럼 따로 보냅니다.
 - vm1·vm3 의 vLLM 은 API 키를 요구합니다. 위처럼 `apiKey` 를 빼면 AI-App 이 노드마다 키를 만들고, 같은 노드에 다시 배포하면 그 키를
   그대로 씁니다. 정한 키를 쓰려면 `"inference": {..., "apiKey": "<16~128자 [A-Za-z0-9._~-]>"}` 를 줍니다. 키는 3-3 의 `apiKey` 로
-  읽습니다. vLLM 을 부를 때는 `Authorization: Bearer <apiKey>` 를 붙이고, 없으면 `/v1/*` 가 `401` 입니다. 헬스(`/health`)는 키 없이
+  읽습니다. vLLM 을 부를 때는 `Authorization: Bearer <apiKey>` 를 붙이고, 없으면 `401` 입니다. 헬스(`/health`)와 지표(`/metrics`)는 키 없이
   응답하므로 배포 확인은 키와 상관없습니다. vm2 의 Ollama 는 키 기능이 없어 `apiKey` 를 주면 `400` 입니다.
 
 ```sh

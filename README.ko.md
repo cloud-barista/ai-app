@@ -219,7 +219,7 @@ API 는 두 층이고 부르는 쪽이 다릅니다.
 | 층 | 주소 | 인증 |
 |---|---|---|
 | 관리 API | `http://<AI-App 호스트>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (준비 상태, 콘솔, Swagger 는 열려 있음) |
-| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환) | vLLM: `/v1/*` 에 `Authorization: Bearer <apiKey>` (없으면 401, `/health` 는 열림). 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama: 없음 (API 키 기능이 없음) |
+| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환) | vLLM: 모든 경로에 `Authorization: Bearer <apiKey>` (없으면 401). vLLM 이 스스로는 막지 않는 `/invocations`·`/pooling` 등도 포함이고 `/health` 와 `/metrics` 만 열림. 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama: 없음 (API 키 기능이 없음) |
 | 응용 | `http://<노드>:<포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체 로그인 |
 
 ## API
@@ -450,6 +450,9 @@ App = `ai-app-server`, Engine = `ai-automation-engine`, Rec = `mock-partner-reco
 2026-12-31 전 빌드에서 올라오고 `docker-compose.yml` 의 것이 아닌 별도 Semaphore 를 쓸 때: stage 폴더를 이제 모든 계정이 읽지는 못합니다.
 Semaphore 에 AI-App 의 그룹을 줍니다(위 실제 노드 배포 절). 노드의 `/opt/aiapp/<작업 키>` 에 있는 `.env` 와 `docker-compose.yml` 은 다음 배포부터
 root 만 읽습니다. 볼 때는 `sudo` 를 씁니다.
+
+2026-12-31 전 빌드가 배포한 vLLM 은 `/invocations`, `/pooling`, `/score`, `/rerank` 등 `/v1` 밖의 경로를 여전히 API 키 없이 답합니다.
+다시 배포하면 닫히고 키는 그대로입니다. 그런 경로나 `/ping`, `/version` 을 키 없이 부르던 클라이언트는 키를 보내야 합니다.
 
 ## 개발
 

@@ -145,8 +145,8 @@ type NodeInferenceReq struct {
 	// service and refused. Runtime ollama takes none and refuses them.
 	Args []string `json:"args,omitempty" example:"--max-model-len,32768"`
 	// APIKey is the key callers of a vllm service send as
-	// `Authorization: Bearer <apiKey>` on /v1 paths; /health stays open. It
-	// is 16 to 128 characters of [A-Za-z0-9._~-]. Omitted, each node keeps
+	// `Authorization: Bearer <apiKey>`; only /health and /metrics are open
+	// without it. It is 16 to 128 characters of [A-Za-z0-9._~-]. Omitted, each node keeps
 	// the key of its previous deployment of the same work key, or gets a
 	// new random one. The key is given to vLLM as the VLLM_API_KEY
 	// environment variable and shown in the node results and on

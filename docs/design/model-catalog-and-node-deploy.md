@@ -181,7 +181,7 @@ CB-Tumblebug 구조 그대로 받는다.
 | 필드 | 뜻 |
 |------|----|
 | `inference.args` | 런타임 기동 인자(예 vLLM `--max-num-seqs`) |
-| `inference.apiKey` | vLLM 의 API 키. 비면 만들어 넣는다. `/v1` 은 `Authorization: Bearer` 를 요구하고 `/health` 는 열어 둔다. Ollama 는 키를 거절한다 |
+| `inference.apiKey` | vLLM 의 API 키. 비면 만들어 넣는다. `/health` 와 `/metrics` 말고는 모든 경로가 `Authorization: Bearer` 를 요구한다. vLLM 은 `/v1`·`/v2`·`/inference`·`/cohere` 만 막으므로, 나머지(`/invocations`·`/pooling` 등)를 막는 미들웨어 파일 `aiapp_require_key.py` 를 compose 파일 옆에 두고 `--middleware` 로 붙인다. 파일이 없으면 vLLM 이 뜨지 않는다. Ollama 는 키를 거절한다 |
 | `app.inferenceBinding` | 같은 노드의 추론 배포 주소·키를 응용 `.env` 의 지정한 변수 이름으로 넣는다 |
 | `app.envFrom` | 응용 환경변수 값을 AI-App 서버의 `AIAPP_DEPLOY_SECRET_*` 에서 가져온다. 배포 기록에는 이름만 남는다 |
 | `placementReview` | CB-Tumblebug 사전 검토 결과(`specId`, `imageId`, 상태, 비용). 접수할 때와 실행 직전에 노드와 대조해 다르면 거절한다 |
@@ -385,7 +385,7 @@ Qwen3-VL-8B-Instruct `image-text-to-text` BF16, Ministral-3-8B-Instruct-2512 FP8
 | vm1 에 글을 생성하는 LLM 이 없다 | 임베딩 모델은 검색용 벡터만 만든다. "관광지·맛집 정보 추출" 은 생성 LLM 이 필요하다. vm1 에 생성 모델을 더 두거나 vm2 를 불러야 한다 |
 | vm2 의 이미지 생성 | Qwen3-VL 은 이미지를 읽고 글을 쓰는 모델이라 이미지를 만들지 못한다. 이미지 생성 모델(예: Stable Diffusion·FLUX + ComfyUI)이 따로 필요하다 |
 | vm3 모델의 입력 | ETRI 는 "LLM" 으로 소개했지만 HF 아키텍처가 `Mistral3ForConditionalGeneration` 이라 이미지 입력도 받는 것으로 보인다. 시드에는 `text`, `image` 로 넣고 확인이 필요하다고 남긴다 |
-| 서빙 포트의 출처 제한이 없다 | AI-App 은 배포가 성공하면 노드 보안 그룹에 서빙 포트를 `0.0.0.0/0` 으로 열고, 내릴 때 닫지 않는다. vLLM 은 API 키로 `/v1` 을 막지만 Ollama 와 응용은 인증이 없다 |
+| 서빙 포트의 출처 제한이 없다 | AI-App 은 배포가 성공하면 노드 보안 그룹에 서빙 포트를 `0.0.0.0/0` 으로 열고, 내릴 때 닫지 않는다. vLLM 은 `/health`·`/metrics` 말고는 API 키로 막지만 Ollama 와 응용은 인증이 없다 |
 | Semaphore 는 깨진 키에 panic 한다 | Semaphore v2.12.17 은 형식이 깨진 SSH 키를 등록할 때 거절하지 않고, 그 키를 쓰는 태스크에서 프로세스 전체가 panic("close of nil channel", `pkg/ssh/agent.go`)으로 죽는다. 우리는 PEM 개인키 블록인지 먼저 검사해 막는다(`internal/semaphore/run.go` `CheckPrivateKey`). PEM 블록 안의 키 내용까지는 검사하지 않는다 |
 | 큰 모델은 시간 상한에 걸릴 수 있다 | 태스크 하나의 상한이 `AIAPP_SEMAPHORE_TIMEOUT` 기본 30분이고, Ollama 모델 pull 대기 `wait_timeout` 기본 1800초도 30분이다. vLLM 은 `/health` 가 가중치를 다 받은 뒤 응답하는데 `compose-up` 의 헬스 대기는 10초 간격 60번(약 10분)이다. 큰 모델을 처음 받는 노드는 이 상한들에 걸릴 수 있다 |
 | compose env 가 평문으로 남는다 | 배포 요청의 `env`(예 `HF_TOKEN`)와 vLLM API 키가 배포 기록(`AIAPP_DEPLOYMENT_STORE_FILE`), 배포·제어 아카이브, 공유 저장소의 `.env`(배포를 내리거나 다음 배포가 바꾸면 지워짐), 노드의 `.env` 에 평문으로 남는다. `app.envFrom` 을 쓰면 배포 기록에는 이름만 남지만 `.env` 에는 값이 들어간다 |

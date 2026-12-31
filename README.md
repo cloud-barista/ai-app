@@ -239,7 +239,7 @@ Two API layers, two kinds of callers:
 | Layer | Address | Auth |
 |---|---|---|
 | Management API | `http://<ai-app-host>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (readiness, console and Swagger are open) |
-| Inference service | vLLM `http://<node>:8000/v1`, Ollama `http://<node>:11434` (OpenAI compatible under `/v1`) | vLLM: `Authorization: Bearer <apiKey>` on `/v1/*` (401 without it; `/health` is open). The key is per deployment, given as `inference.apiKey` or generated, kept on redeploy, and read from `GET /aiapp/endpoints`. Ollama: none, it has no API key support |
+| Inference service | vLLM `http://<node>:8000/v1`, Ollama `http://<node>:11434` (OpenAI compatible under `/v1`) | vLLM: `Authorization: Bearer <apiKey>` on every path (401 without it), also those vLLM itself leaves open such as `/invocations` and `/pooling`; only `/health` and `/metrics` are open. The key is per deployment, given as `inference.apiKey` or generated, kept on redeploy, and read from `GET /aiapp/endpoints`. Ollama: none, it has no API key support |
 | Application | `http://<node>:<port>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | the application's own login |
 
 ## API
@@ -474,6 +474,9 @@ From a build before 2026-11-03:
 From a build before 2026-12-31, with a Semaphore of your own instead of the one in `docker-compose.yml`: the stage directory is no longer
 readable by every account. Give Semaphore the group of AI-App (see [Deploy to real nodes](#3-deploy-to-real-nodes)). On a node, `.env` and
 `docker-compose.yml` under `/opt/aiapp/<work key>` become readable by root only at the next deployment; use `sudo` to look at them.
+
+vLLM services deployed by a build before 2026-12-31 still answer `/invocations`, `/pooling`, `/score`, `/rerank` and other paths outside `/v1` without
+the API key. Deploy them again to close these; the key stays the same. A client that called such a path, or `/ping` or `/version`, without a key has to send it.
 
 ## Development
 
