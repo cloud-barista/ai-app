@@ -4,10 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ish-hcc/ai-agent-proto/internal/mcpserver"
 	"github.com/ish-hcc/ai-agent-proto/internal/tools"
 )
 
@@ -102,5 +108,82 @@ func TestACallerThatGivesUpLeavesTheSessionToOthers(t *testing.T) {
 	close(release)
 	if err := <-other; err != nil {
 		t.Errorf("call in progress of another caller = %v", err)
+	}
+}
+
+// flaky publishes a read and a write tool that count their calls. The
+// connection of the next tools/call breaks, after the tool ran, when breaks is
+// set.
+type flaky struct {
+	reads, writes atomic.Int32
+	breaks        atomic.Bool
+	handler       atomic.Value
+}
+
+func (f *flaky) restart(dryRun bool) {
+	registry := tools.NewRegistry(dryRun)
+	for name, tool := range map[string]struct {
+		grade tools.Grade
+		calls *atomic.Int32
+	}{"look": {tools.GradeRead, &f.reads}, "change": {tools.GradeWrite, &f.writes}} {
+		registry.Add(tools.Tool{Name: name, Description: name, Grade: tool.grade,
+			InputSchema: map[string]any{"type": "object"},
+			Handle: func(context.Context, string, json.RawMessage) (any, error) {
+				tool.calls.Add(1)
+				return map[string]string{"tool": name}, nil
+			}})
+	}
+	f.handler.Store(mcpserver.NewHandler(registry))
+}
+
+func newFlaky(t *testing.T) (*flaky, *Client) {
+	t.Helper()
+	f := &flaky{}
+	f.restart(false)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		handler := f.handler.Load().(http.Handler)
+		if strings.Contains(string(body), "tools/call") && f.breaks.Swap(false) {
+			handler.ServeHTTP(httptest.NewRecorder(), r)
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "")
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return f, c
+}
+
+func TestReadIsCalledAgainOverANewSession(t *testing.T) {
+	f, c := newFlaky(t)
+	f.breaks.Store(true)
+	if _, err := c.Call(context.Background(), "a", "look", nil); err != nil || f.reads.Load() != 2 {
+		t.Errorf("read over a broken connection = %v after %d calls, want it answered by the second", err, f.reads.Load())
+	}
+	f.restart(true)
+	if _, err := c.Call(context.Background(), "a", "look", nil); err != nil {
+		t.Errorf("read after the server restarted = %v", err)
+	}
+	if !c.DryRun() {
+		t.Error("DryRun = false, want what the restarted server announced")
+	}
+}
+
+func TestWriteIsNeverCalledAgain(t *testing.T) {
+	f, c := newFlaky(t)
+	f.breaks.Store(true)
+	if _, err := c.Call(context.Background(), "a", "change", nil); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("write over a broken connection = %v, want ErrUnavailable", err)
+	}
+	if _, err := c.Call(context.Background(), "a", "change", nil); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("write without a session = %v, want ErrUnavailable", err)
+	}
+	if got := f.writes.Load(); got != 1 {
+		t.Errorf("the write ran %d times, want 1", got)
 	}
 }

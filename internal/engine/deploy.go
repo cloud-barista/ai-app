@@ -143,8 +143,9 @@ func ended(status string) bool {
 
 // waitDeployment records one get_deployment step that asks until the
 // deployment ended, at most once per wait interval and at most as many times
-// as the wait timeout holds intervals. A failed read is asked again too. It
-// returns the last record read and whether every node is running.
+// as the wait timeout holds intervals. A failed read is asked again too, until
+// the wait timeout passed. It returns the last record read and whether every
+// node is running.
 func (r *runner) waitDeployment(ctx context.Context, id string) (*model.NodeDeployment, bool) {
 	input := map[string]string{"id": id}
 	step := r.add(waitStepName, toolGetDeployment, input, StepSucceeded, "")
@@ -171,6 +172,9 @@ poll:
 		step.Output = raw
 		if err != nil {
 			lastErr = err
+			if time.Since(started) > r.engine.waitTimeout {
+				break
+			}
 			continue
 		}
 		var d model.NodeDeployment

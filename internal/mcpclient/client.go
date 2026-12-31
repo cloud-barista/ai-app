@@ -34,6 +34,10 @@ const (
 	// pingTimeout bounds asking a session whether it still answers, so that a
 	// new connection gets its part of connectTimeout.
 	pingTimeout = 4 * time.Second
+	// readTimeout bounds one call of a read tool, so that a connection that
+	// went silent is noticed. A write tool is left to the context of the
+	// caller: how far it got would not be known.
+	readTimeout = time.Minute
 )
 
 // ErrUnavailable is returned when the MCP server cannot be reached.
@@ -191,26 +195,39 @@ func (c *Client) Grade(name string) tools.Grade {
 
 // Call runs one tool in nsID and returns its JSON result.
 //
-// A failed call is not retried: a write tool may already have taken effect on
-// the server, so repeating it is not safe. The session is dropped instead, and
-// the next run reconnects. A call that failed because ctx ended leaves the
-// session, which other callers use, as it is.
+// A failed call drops the session, unless it failed because ctx ended: other
+// callers use the session too. A tool the server announced as a read is then
+// called once more over a new session, and connects by itself when there is
+// none. Any other tool is never called again: it may already have taken effect
+// on the server. It needs a session Prepare or a read made.
 func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMessage) (any, error) {
-	session := c.current()
-	if session == nil {
-		return nil, fmt.Errorf("%w: not connected", ErrUnavailable)
-	}
-
 	if len(input) == 0 {
 		input = json.RawMessage("{}")
 	}
-	result, err := session.CallTool(WithNamespace(ctx, nsID), &mcp.CallToolParams{Name: name, Arguments: input})
-	if err != nil {
-		// The session is shared: a caller that gave up says nothing about it.
-		if ctx.Err() == nil {
-			c.drop(session)
+	read := c.Grade(name) == tools.GradeRead
+	session := c.current()
+	if session == nil && !read {
+		return nil, fmt.Errorf("%w: not connected", ErrUnavailable)
+	}
+
+	var result *mcp.CallToolResult
+	var err error
+	if session != nil {
+		var again bool
+		if result, again, err = c.callOver(ctx, session, read, nsID, name, input); again {
+			log.Warn().Str("endpoint", c.display).Str("tool", name).Str("error", err.Error()).
+				Msg("MCP read failed, reconnecting to call it again")
+			session = nil
 		}
-		return nil, fmt.Errorf("%w: tools/call %s: %s", ErrUnavailable, name, redact.Error(err, c.endpoint))
+	}
+	if session == nil {
+		if session, err = c.reconnect(ctx); err != nil {
+			return nil, err
+		}
+		result, _, err = c.callOver(ctx, session, read, nsID, name, input)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	text := textOf(result)
@@ -221,6 +238,42 @@ func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMess
 		return nil, errors.New(text)
 	}
 	return json.RawMessage(text), nil
+}
+
+// callOver makes one call over session. again says that calling once more over
+// a new session is safe and may help.
+func (c *Client) callOver(ctx context.Context, session *mcp.ClientSession, read bool, nsID, name string,
+	input json.RawMessage) (result *mcp.CallToolResult, again bool, err error) {
+	callCtx := ctx
+	if read {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, readTimeout)
+		defer cancel()
+	}
+	result, err = session.CallTool(WithNamespace(callCtx, nsID), &mcp.CallToolParams{Name: name, Arguments: input})
+	if err == nil {
+		return result, false, nil
+	}
+	if ctx.Err() == nil {
+		c.drop(session)
+	}
+	return nil, read && callCtx.Err() == nil,
+		fmt.Errorf("%w: tools/call %s: %s", ErrUnavailable, name, redact.Error(err, c.endpoint))
+}
+
+// reconnect returns the current session, made within connectTimeout when there
+// is none.
+func (c *Client) reconnect(ctx context.Context) (*mcp.ClientSession, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := c.connect(ctx); err != nil {
+		return nil, err
+	}
+	session := c.current()
+	if session == nil {
+		return nil, fmt.Errorf("%w: not connected", ErrUnavailable)
+	}
+	return session, nil
 }
 
 // Close ends the session, if any.

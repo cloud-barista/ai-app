@@ -319,8 +319,15 @@ func (r *runner) call(ctx context.Context, name, tool string, input any, out any
 	return step, true
 }
 
-// invoke calls one AI-App tool and returns its JSON result.
+// invoke calls one AI-App tool and returns its JSON result. A tool that changes
+// something is not called when AI-App came back with another dry-run state than
+// the run started with: the run would report, and may have been allowed, the
+// other one.
 func (r *runner) invoke(ctx context.Context, tool string, input any) (json.RawMessage, error) {
+	if writes := tool == toolCreateDeployment || tool == toolControlNode; writes && r.engine.app.DryRun() != r.run.DryRun {
+		return nil, fmt.Errorf("the AI-App dry-run state changed from %v to %v during the run, so %s was not called",
+			r.run.DryRun, !r.run.DryRun, tool)
+	}
 	if request, ok := input.(DeployInput); tool == toolCreateDeployment && ok && request.Submission != nil {
 		client := r.engine.approvedApp
 		if client == nil {
