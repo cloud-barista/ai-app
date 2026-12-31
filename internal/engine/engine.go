@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -72,6 +73,11 @@ type Engine struct {
 	runs         *archive.Log[Run]
 	waitTimeout  time.Duration
 	waitInterval time.Duration
+
+	// healing holds what the heals in progress work on: the deployment read
+	// and every place its request deploys to.
+	healMu  sync.Mutex
+	healing map[string]bool
 }
 
 // Option configures an Engine.
@@ -103,6 +109,7 @@ func New(app AppClient, runs *archive.Log[Run], opts ...Option) *Engine {
 		runs:         runs,
 		waitTimeout:  defaultWaitTimeout,
 		waitInterval: defaultWaitInterval,
+		healing:      map[string]bool{},
 	}
 	for _, opt := range opts {
 		opt(e)

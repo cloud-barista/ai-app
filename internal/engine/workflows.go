@@ -56,7 +56,8 @@ const statusLogLines = 5
 
 // Heal reads a deployment and, when it did not succeed on every node, runs
 // the request it was made with once more as a new deployment and follows that
-// one until it ends. A deployment still pending or deploying is not healed.
+// one until it ends. A deployment still pending or deploying is not healed, nor
+// is one while another heal works on the same deployment or place.
 func (e *Engine) Heal(ctx context.Context, nsID string, in HealInput) (*Run, error) {
 	if in.DeploymentID == "" {
 		return nil, required("deploymentId")
@@ -65,6 +66,15 @@ func (e *Engine) Heal(ctx context.Context, nsID string, in HealInput) (*Run, err
 	if err != nil {
 		return nil, err
 	}
+
+	// The deployment is held before it is read: a heal that ended in between
+	// would have repaired what was read as failed.
+	release, free := e.holdHeal("deployment " + in.DeploymentID)
+	if !free {
+		step := r.add("read the deployment", toolGetDeployment, map[string]string{"id": in.DeploymentID}, StepSucceeded, "")
+		return r.healedElsewhere(step, in.DeploymentID), nil
+	}
+	defer release()
 
 	var d model.NodeDeployment
 	step, ok := r.call(ctx, "read the deployment", toolGetDeployment, map[string]string{"id": in.DeploymentID}, &d)
@@ -94,6 +104,12 @@ func (e *Engine) Heal(ctx context.Context, nsID string, in HealInput) (*Run, err
 		return r.finish(), nil
 	}
 
+	releasePlaces, free := e.holdHeal(healPlaces(&d.Request)...)
+	if !free {
+		return r.healedElsewhere(step, d.ID), nil
+	}
+	defer releasePlaces()
+
 	if again, ok := r.createAndWait(ctx, d.Request); ok {
 		r.message = fmt.Sprintf("deployment %s was %s and is running on every node when run again as %s",
 			d.ID, d.Status, again.ID)
@@ -101,6 +117,52 @@ func (e *Engine) Heal(ctx context.Context, nsID string, in HealInput) (*Run, err
 		r.note = fmt.Sprintf("deployment %s was %s before", d.ID, d.Status)
 	}
 	return r.finish(), nil
+}
+
+// healedElsewhere ends a heal another one stands in the way of.
+func (r *runner) healedElsewhere(step *Step, id string) *Run {
+	r.fail(step, fmt.Sprintf("deployment %s, or another one in its place, is being healed; read its state with %s", id, ToolStatus))
+	r.add("run the deployment request again", toolCreateDeployment, nil, StepSkipped, r.skipMessage())
+	r.add(waitStepName, toolGetDeployment, nil, StepSkipped, r.skipMessage())
+	return r.finish()
+}
+
+// holdHeal takes all of keys for one heal, or none when one of them is taken.
+func (e *Engine) holdHeal(keys ...string) (release func(), free bool) {
+	e.healMu.Lock()
+	defer e.healMu.Unlock()
+	for _, key := range keys {
+		if e.healing[key] {
+			return nil, false
+		}
+	}
+	for _, key := range keys {
+		e.healing[key] = true
+	}
+	return func() {
+		e.healMu.Lock()
+		defer e.healMu.Unlock()
+		for _, key := range keys {
+			delete(e.healing, key)
+		}
+	}, true
+}
+
+// healPlaces names where req deploys to: a deployment of the same runtime or
+// application on the same node replaces the one before.
+func healPlaces(req *model.NodeDeploymentReq) []string {
+	what := ""
+	switch {
+	case req.Inference != nil:
+		what = req.Inference.RuntimeID
+	case req.App != nil:
+		what = req.App.Name
+	}
+	places := make([]string, 0, len(req.Targets))
+	for _, target := range req.Targets {
+		places = append(places, "place "+req.Type+" "+what+" "+target.Key())
+	}
+	return places
 }
 
 // Control applies a lifecycle action to every node of a deployment. Nodes the
