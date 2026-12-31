@@ -52,6 +52,9 @@ var (
 	ErrInvalidInput = errors.New("invalid workflow input")
 	// ErrRunNotFound is returned when no archived run has the asked identifier.
 	ErrRunNotFound = errors.New("run not found")
+	// ErrStopping is why a run ended early, or was not started, when the
+	// engine stops.
+	ErrStopping = errors.New("the automation engine is stopping")
 )
 
 // AppClient is the AI-App MCP client the engine works through.
@@ -78,6 +81,14 @@ type Engine struct {
 	// and every place its request deploys to.
 	healMu  sync.Mutex
 	healing map[string]bool
+
+	// stopping is cancelled when the engine stops, and running counts what has
+	// to be archived before it may exit. runMu keeps a run from starting once
+	// Shutdown waits.
+	stopping context.Context
+	stop     context.CancelCauseFunc
+	runMu    sync.Mutex
+	running  sync.WaitGroup
 }
 
 // Option configures an Engine.
@@ -111,10 +122,51 @@ func New(app AppClient, runs *archive.Log[Run], opts ...Option) *Engine {
 		waitInterval: defaultWaitInterval,
 		healing:      map[string]bool{},
 	}
+	e.stopping, e.stop = context.WithCancelCause(context.Background())
 	for _, opt := range opts {
 		opt(e)
 	}
 	return e
+}
+
+// begin opens work Shutdown waits for, until end is called. The context it
+// returns also ends when the engine stops.
+func (e *Engine) begin(ctx context.Context) (runCtx context.Context, end func(), err error) {
+	e.runMu.Lock()
+	defer e.runMu.Unlock()
+	if e.stopping.Err() != nil {
+		return nil, nil, ErrStopping
+	}
+	e.running.Add(1)
+	runCtx, cancel := context.WithCancelCause(ctx)
+	detach := context.AfterFunc(e.stopping, func() { cancel(ErrStopping) })
+	return runCtx, func() {
+		detach()
+		cancel(nil)
+		e.running.Done()
+	}, nil
+}
+
+func (e *Engine) stopped() bool { return e.stopping.Err() != nil }
+
+// Shutdown ends the runs in progress, which archives each as far as it came,
+// and waits for that until ctx ends. A deployment AI-App accepted goes on
+// there. No run starts after it.
+func (e *Engine) Shutdown(ctx context.Context) error {
+	e.runMu.Lock()
+	e.stop(ErrStopping)
+	e.runMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		e.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("engine runs are still in progress: %w", ctx.Err())
+	}
 }
 
 // DryRun reports the dry-run state of the AI-App service, connecting once if
@@ -331,9 +383,17 @@ func (r *runner) call(ctx context.Context, name, tool string, input any, out any
 // the run started with: the run would report, and may have been allowed, the
 // other one.
 func (r *runner) invoke(ctx context.Context, tool string, input any) (json.RawMessage, error) {
-	if writes := tool == toolCreateDeployment || tool == toolControlNode; writes && r.engine.app.DryRun() != r.run.DryRun {
-		return nil, fmt.Errorf("the AI-App dry-run state changed from %v to %v during the run, so %s was not called",
-			r.run.DryRun, !r.run.DryRun, tool)
+	if tool == toolCreateDeployment || tool == toolControlNode {
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		if r.engine.app.DryRun() != r.run.DryRun {
+			return nil, fmt.Errorf("the AI-App dry-run state changed from %v to %v during the run, so %s was not called",
+				r.run.DryRun, !r.run.DryRun, tool)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = withGrace(ctx, writeGrace)
+		defer cancel()
 	}
 	if request, ok := input.(DeployInput); tool == toolCreateDeployment && ok && request.Submission != nil {
 		client := r.engine.approvedApp
@@ -346,6 +406,26 @@ func (r *runner) invoke(ctx context.Context, tool string, input any) (json.RawMe
 		return callApp(ctx, client, r.nsID, tool, input)
 	}
 	return callApp(ctx, r.engine.app, r.nsID, tool, input)
+}
+
+// writeGrace is how long a call that changes something goes on after its caller
+// is gone or the engine stops, so that the run still records what it made.
+const writeGrace = 3 * time.Second
+
+// withGrace returns a context that ends grace after ctx.
+func withGrace(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	graced, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	detach := context.AfterFunc(ctx, func() {
+		select {
+		case <-graced.Done():
+		case <-time.After(grace):
+			cancel()
+		}
+	})
+	return graced, func() {
+		detach()
+		cancel()
+	}
 }
 
 // callApp calls one AI-App tool in nsID and returns its JSON result.

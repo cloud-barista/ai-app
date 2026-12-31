@@ -165,12 +165,20 @@ func (s *approvedApplies) submit(_ context.Context, nsID string, raw json.RawMes
 	if s.active[target] != "" {
 		return nil, errors.New("the node has an apply in progress")
 	}
+	_, end, err := s.engine.begin(s.ctx)
+	if err != nil {
+		return nil, err
+	}
 	record.Status = applyQueued
 	if err := s.save(record); err != nil {
+		end()
 		return nil, err
 	}
 	s.active[target] = req.CorrelationID
-	go s.apply(*record)
+	go func() {
+		defer end()
+		s.apply(*record)
+	}()
 	return record.applyReceipt, nil
 }
 
@@ -364,7 +372,9 @@ func (s *approvedApplies) deploy(ctx context.Context, nsID string, req DeployInp
 	switch {
 	case run.Status == RunSucceeded && result.DeploymentID != "":
 		result.Status = applySucceeded
-	case run.Status == RunFailed && result.DeploymentID == "":
+	case run.Status == RunFailed && result.DeploymentID == "" && ctx.Err() == nil && !s.engine.stopped():
+		// A run the engine cut short by stopping goes on when the request is
+		// sent again.
 		result.Status = applyFailed
 	}
 	return result

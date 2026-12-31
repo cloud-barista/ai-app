@@ -62,6 +62,11 @@ func (e *Engine) Heal(ctx context.Context, nsID string, in HealInput) (*Run, err
 	if in.DeploymentID == "" {
 		return nil, required("deploymentId")
 	}
+	ctx, end, err := e.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	r, err := e.start(ctx, nsID, WorkflowHeal, in)
 	if err != nil {
 		return nil, err
@@ -174,6 +179,11 @@ func (e *Engine) Control(ctx context.Context, nsID string, in ControlInput) (*Ru
 	case !controlActions[in.Action]:
 		return nil, fmt.Errorf("%w: action must be suspend, resume, reboot or terminate", ErrInvalidInput)
 	}
+	ctx, end, err := e.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	r, err := e.start(ctx, nsID, WorkflowControl, in)
 	if err != nil {
 		return nil, err
@@ -218,6 +228,11 @@ func (e *Engine) Status(ctx context.Context, nsID string, in StatusInput) (*Run,
 	if in.DeploymentID == "" {
 		return nil, required("deploymentId")
 	}
+	ctx, end, err := e.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	r, err := e.start(ctx, nsID, WorkflowStatus, in)
 	if err != nil {
 		return nil, err

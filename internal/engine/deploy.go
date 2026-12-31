@@ -28,6 +28,11 @@ func (e *Engine) Deploy(ctx context.Context, nsID string, in DeployInput) (*Run,
 		}
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
+	ctx, end, err := e.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	r, err := e.start(ctx, nsID, WorkflowDeploy, in)
 	if err != nil {
 		return nil, err
@@ -162,7 +167,7 @@ poll:
 		if polls > 0 {
 			select {
 			case <-ctx.Done():
-				lastErr = ctx.Err()
+				lastErr = context.Cause(ctx)
 				break poll
 			case <-time.After(interval):
 			}

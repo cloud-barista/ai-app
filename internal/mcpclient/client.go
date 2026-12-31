@@ -38,6 +38,9 @@ const (
 	// went silent is noticed. A write tool is left to the context of the
 	// caller: how far it got would not be known.
 	readTimeout = time.Minute
+	// closeTimeout bounds telling the server that the session ended, which
+	// nothing depends on.
+	closeTimeout = time.Second
 )
 
 // ErrUnavailable is returned when the MCP server cannot be reached.
@@ -276,7 +279,7 @@ func (c *Client) reconnect(ctx context.Context) (*mcp.ClientSession, error) {
 	return session, nil
 }
 
-// Close ends the session, if any.
+// Close ends the session, if any. It returns within closeTimeout.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	session := c.session
@@ -285,7 +288,14 @@ func (c *Client) Close() error {
 	if session == nil {
 		return nil
 	}
-	return session.Close()
+	done := make(chan error, 1)
+	go func() { done <- session.Close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(closeTimeout):
+		return fmt.Errorf("the MCP session did not close within %s", closeTimeout)
+	}
 }
 
 // connect makes a session unless there is one. One caller connects at a time;

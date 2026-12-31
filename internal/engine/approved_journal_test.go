@@ -20,6 +20,7 @@ type approvals struct {
 	t        *testing.T
 	app      *fakeApp
 	dir      string
+	live     *Engine
 	registry *tools.Registry
 }
 
@@ -39,14 +40,21 @@ func newApprovals(t *testing.T, flows ...string) *approvals {
 			t.Fatalf("stage %s = %+v, %v", flow, got, err)
 		}
 	}
-	live, _ := newEngine(t, a.app)
-	live.approvedApp = live.app
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if a.registry, err = NewApprovedDeploymentTools(a.dir, live, ctx); err != nil {
-		t.Fatal(err)
-	}
+	a.start()
 	return a
+}
+
+// start starts the engine over the live AI-App, again after a stop.
+func (a *approvals) start() {
+	a.t.Helper()
+	a.live, _ = newEngine(a.t, a.app)
+	a.live.approvedApp = a.live.app
+	ctx, cancel := context.WithCancel(context.Background())
+	a.t.Cleanup(cancel)
+	var err error
+	if a.registry, err = NewApprovedDeploymentTools(a.dir, a.live, ctx); err != nil {
+		a.t.Fatal(err)
+	}
 }
 
 func (a *approvals) request(flow string, revision, appVersion int) approvedApplyRequest {
