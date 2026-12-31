@@ -397,3 +397,40 @@ func TestFileInTheEnginesFormatIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestFileWithArgsOfARuntimeThatTakesNoneIsLoaded opens a file written when
+// docker-model-runner args could be registered: the args are dropped, the
+// rest of the model is kept, and registering them is still refused.
+func TestFileWithArgsOfARuntimeThatTakesNoneIsLoaded(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "models.json")
+	body := `{"models":[{"id":"old","name":"Old","artifacts":[
+		{"id":"gguf","source":"docker-model-runner","ref":"ai/old:1B-Q4_K_M","format":"gguf",
+		 "runtimes":[{"runtimeId":"docker-model-runner","minVersion":"1.2.0","args":["--ctx-size","4096"]}]},
+		{"id":"hf","source":"huggingface","ref":"org/old","format":"hf",
+		 "runtimes":[{"runtimeId":"vllm","args":["--max-model-len","4096"]}]}]}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, loaded, err := Open(path)
+	if err != nil || !loaded {
+		t.Fatalf("Open = loaded %v, %v; want the file loaded", loaded, err)
+	}
+	m, err := store.Get(ctx, "old")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got := m.Artifacts[0].Runtimes; len(got) != 1 || got[0].RuntimeID != model.RuntimeDockerModelRunner ||
+		got[0].MinVersion != "1.2.0" || len(got[0].Args) != 0 {
+		t.Errorf("docker-model-runner runtimes = %+v, want the entry kept without args", got)
+	}
+	if got := m.Artifacts[1].RuntimeArgs(model.RuntimeVLLM); len(got) != 2 || got[0] != "--max-model-len" || got[1] != "4096" {
+		t.Errorf("vllm args = %v, want them kept", got)
+	}
+
+	m.Artifacts[0].Runtimes[0].Args = []string{"--ctx-size", "4096"}
+	if _, err := store.Register(ctx, *m); err == nil {
+		t.Error("Register with docker-model-runner args = nil, want refused")
+	}
+}

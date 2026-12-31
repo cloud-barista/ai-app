@@ -11,6 +11,12 @@ const (
 	RuntimeDockerModelRunner = "docker-model-runner"
 )
 
+// RuntimeTakesArgs reports whether arguments can be given to runtimeID, in the
+// catalog or in a deployment request.
+func RuntimeTakesArgs(runtimeID string) bool {
+	return runtimeID != RuntimeOllama && runtimeID != RuntimeDockerModelRunner
+}
+
 // Artifact formats the built-in runtime profiles load.
 const (
 	// FormatHF is a Hugging Face repository of safetensors weights.

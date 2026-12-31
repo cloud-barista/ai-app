@@ -102,6 +102,7 @@ func Open(path string) (*Store, bool, error) {
 		if m.Origin == "" && isSeedID(m.ID) {
 			m.Origin = model.OriginSeed
 		}
+		dropUnusedArgs(path, &m)
 		if err := m.Validate(); err != nil {
 			return nil, false, fmt.Errorf("model catalog %q holds an invalid model %q: %w", path, m.ID, err)
 		}
@@ -109,6 +110,24 @@ func Open(path string) (*Store, bool, error) {
 	}
 	log.Info().Str("file", path).Int("count", len(s.models)).Msg("Loaded AI model catalog")
 	return s, true, nil
+}
+
+// dropUnusedArgs removes the args of every runtime that takes none, as a file
+// written while they could still be registered holds. No deployment ever used
+// them, and refusing the model would keep the service from starting.
+func dropUnusedArgs(path string, m *model.Model) {
+	for i := range m.Artifacts {
+		for j := range m.Artifacts[i].Runtimes {
+			compat := &m.Artifacts[i].Runtimes[j]
+			if len(compat.Args) == 0 || model.RuntimeTakesArgs(compat.RuntimeID) {
+				continue
+			}
+			log.Warn().Str("file", path).Str("modelId", m.ID).Str("artifactId", m.Artifacts[i].ID).
+				Str("runtimeId", compat.RuntimeID).Strs("args", compat.Args).
+				Msg("Dropped runtime arguments from the model catalog: the runtime takes none")
+			compat.Args = nil
+		}
+	}
 }
 
 // refuseEngines fails when the store file is in the format written before
