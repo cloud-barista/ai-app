@@ -37,6 +37,11 @@ const (
 	// outputPolls bounds how many more times the log of an ended task is read
 	// while it still grows.
 	outputPolls = 15
+	// maxPollFailures is how many status checks in a row may fail before the
+	// task is given up, two minutes at the default interval: a Semaphore that
+	// restarts, or a proxy in front of it that answers 502 for a while, says
+	// nothing about the task.
+	maxPollFailures = 24
 	// maxNameLength keeps generated resource names readable in the Semaphore UI.
 	maxNameLength = 48
 
@@ -117,8 +122,9 @@ func (r *RunResult) Succeeded() bool { return r != nil && r.Status == StatusSucc
 // afterwards, inventory first, whether the run succeeded, failed or was
 // cancelled. The finished task and its log stay in Semaphore.
 //
-// The returned error covers failures to register, start, follow or read the
-// task. A task that ran and failed is not an error: its Status says so. The
+// The returned error covers failures to register, start or follow the task. A
+// task that ran and failed is not an error: its Status says so. Neither is a
+// log that cannot be read once the task ended: Output is then empty. The
 // result is never nil, so CleanupErrors is visible either way.
 func (c *Client) Run(ctx context.Context, spec RunSpec) (result *RunResult, err error) {
 	result = &RunResult{Output: []string{}}
@@ -205,16 +211,13 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (result *RunResult, err 
 	lines, outErr := c.settledOutput(cctx, projectID, task.ID)
 	if outErr == nil {
 		result.Output = outputLines(lines, spec.PrivateKey)
+	} else {
+		log.Warn().Str("run", name).Int("task", task.ID).
+			Str("error", maskSecret(outErr.Error(), spec.PrivateKey)).Msg("Failed to read the log of an ended Semaphore task")
 	}
 	log.Info().Str("run", name).Int("task", task.ID).Str("status", result.Status).Msg("Semaphore task ended")
 
-	switch {
-	case waitErr != nil:
-		return result, waitErr
-	case outErr != nil:
-		return result, outErr
-	}
-	return result, nil
+	return result, waitErr
 }
 
 // TaskURL is the page of a task in the Semaphore web UI, or empty when no UI
@@ -274,8 +277,9 @@ func (c *Client) setup(ctx context.Context, playbook string) (projectID, templat
 	return projectID, templateID, nil
 }
 
-// wait polls the task until it ends, the run times out or ctx is done. checked
-// is called after every status check.
+// wait polls the task until it ends, the run times out, ctx is done or
+// maxPollFailures status checks in a row failed. checked is called after every
+// status check that was answered.
 func (c *Client) wait(ctx context.Context, projectID int, result *RunResult, checked func()) error {
 	interval := c.pollInterval
 	if interval <= 0 {
@@ -294,6 +298,7 @@ func (c *Client) wait(ctx context.Context, projectID int, result *RunResult, che
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	failures := 0
 	for i := 0; i < maxPolls; i++ {
 		if IsFinished(result.Status) {
 			return nil
@@ -310,8 +315,15 @@ func (c *Client) wait(ctx context.Context, projectID int, result *RunResult, che
 			if ctx.Err() != nil {
 				return fmt.Errorf("semaphore task %d: %w", result.TaskID, ctx.Err())
 			}
-			return err
+			failures++
+			if failures >= maxPollFailures {
+				return fmt.Errorf("semaphore task %d: %d consecutive status checks failed: %w", result.TaskID, failures, err)
+			}
+			log.Warn().Int("task", result.TaskID).Int("failures", failures).Str("error", err.Error()).
+				Msg("Failed to check a Semaphore task, asking again")
+			continue
 		}
+		failures = 0
 		result.Status = task.Status
 		if checked != nil {
 			checked()
@@ -328,12 +340,12 @@ func (c *Client) wait(ctx context.Context, projectID int, result *RunResult, che
 //
 // Semaphore v2.12.17 stores log lines after the task status, not before it:
 // a compose-up task whose last step printed about 2000 lines answered
-// success with 186 of them stored, and the rest arrived within the second.
+// success with 186 of them stored, and the rest arrived within the second. A
+// read that fails is made again within the same bound; the error is returned
+// only when none was answered.
 func (c *Client) settledOutput(ctx context.Context, projectID, taskID int) ([]OutputLine, error) {
 	lines, err := c.TaskOutput(ctx, projectID, taskID)
-	if err != nil {
-		return nil, err
-	}
+	read := err == nil
 	interval := c.pollInterval
 	if interval <= 0 || interval > time.Second {
 		interval = time.Second
@@ -341,19 +353,22 @@ func (c *Client) settledOutput(ctx context.Context, projectID, taskID int) ([]Ou
 	for i := 0; i < outputPolls; i++ {
 		select {
 		case <-ctx.Done():
-			return lines, nil
+			return lines, err
 		case <-time.After(interval):
 		}
-		next, err := c.TaskOutput(ctx, projectID, taskID)
-		if err != nil {
-			return lines, nil
+		next, nextErr := c.TaskOutput(ctx, projectID, taskID)
+		if nextErr != nil {
+			if !read {
+				err = nextErr
+			}
+			continue
 		}
-		if len(next) == len(lines) {
+		if read && len(next) == len(lines) {
 			return next, nil
 		}
-		lines = next
+		lines, read, err = next, true, nil
 	}
-	return lines, nil
+	return lines, err
 }
 
 // stop asks Semaphore to stop the task and waits a bounded while for it to end.

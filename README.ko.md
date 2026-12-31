@@ -409,7 +409,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_SEMAPHORE_USERNAME` / `_PASSWORD` | | App | Semaphore 로그인 |
 | `AIAPP_SEMAPHORE_PROJECT` | `aiapp` | App | Semaphore 프로젝트. 없으면 만듦 |
 | `AIAPP_SEMAPHORE_PLAYBOOK_DIR` | `/ansible` | App | Semaphore 컨테이너 안의 playbook 폴더 |
-| `AIAPP_SEMAPHORE_POLL_INTERVAL` | `5s` | App | 태스크 상태 확인 간격 |
+| `AIAPP_SEMAPHORE_POLL_INTERVAL` | `5s` | App | 태스크 상태 확인 간격. 확인이 24번 잇달아 실패하면 그 태스크를 포기함 |
 | `AIAPP_SEMAPHORE_TIMEOUT` | `30m` | App | playbook 태스크 하나의 상한 |
 | `AIAPP_SEMAPHORE_UI_URL` | | App | `taskUrl` 링크에 쓸 브라우저용 Semaphore 주소 |
 | `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | App | stage 폴더. Semaphore 와 같은 절대경로 |

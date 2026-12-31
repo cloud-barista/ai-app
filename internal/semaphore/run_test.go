@@ -44,6 +44,9 @@ type fakeSemaphore struct {
 	// lateLines are log lines stored one per output read after the task
 	// ended, the way Semaphore stores log lines after the final status.
 	lateLines int
+	// failReads answers 502 to this many reads of a task or of its log, as a
+	// proxy in front of a restarting Semaphore does.
+	failReads map[string]int
 
 	nextID      int
 	sessions    map[string]bool
@@ -213,6 +216,10 @@ func (f *fakeSemaphore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out["id"] = id
 		writeJSON(w, http.StatusCreated, out)
+
+	case r.Method == http.MethodGet && kind == "tasks" && f.failReads["tasks/"+sub] > 0:
+		f.failReads["tasks/"+sub]--
+		w.WriteHeader(http.StatusBadGateway)
 
 	case r.Method == http.MethodGet && kind == "tasks" && sub == "":
 		task, ok := f.tasks[itemID]
@@ -509,6 +516,54 @@ func TestRunTimesOutStopsAndCleansUp(t *testing.T) {
 	}
 	if len(result.Output) == 0 {
 		t.Error("output was not read after the timeout")
+	}
+	assertCleanedUp(t, fake)
+}
+
+func TestRunFollowsTheTaskThroughFailedReads(t *testing.T) {
+	for name, reads := range map[string]map[string]int{
+		"status": {"tasks/": maxPollFailures - 1},
+		"log":    {"tasks/output": outputPolls - 1},
+	} {
+		fake := newFakeSemaphore()
+		fake.failReads = reads
+		c := newTestClient(t, fake, 5*time.Second)
+
+		result, err := c.Run(context.Background(), testSpec())
+		if err != nil || !result.Succeeded() || fake.stopped {
+			t.Errorf("%s: Run = %+v, %v, stopped %v; want success without a stop", name, result, err, fake.stopped)
+		}
+		if !strings.Contains(strings.Join(result.Output, "\n"), "hello from node") {
+			t.Errorf("%s: output = %q, want the task log", name, result.Output)
+		}
+		assertCleanedUp(t, fake)
+	}
+}
+
+func TestRunGivesUpAfterConsecutiveFailedReads(t *testing.T) {
+	fake := newFakeSemaphore()
+	fake.statuses = []string{StatusRunning}
+	fake.failReads = map[string]int{"tasks/": maxPollFailures}
+	c := newTestClient(t, fake, 5*time.Second)
+
+	result, err := c.Run(context.Background(), testSpec())
+	if err == nil || !strings.Contains(err.Error(), "consecutive status checks failed") {
+		t.Fatalf("Run error = %v, want the consecutive failures", err)
+	}
+	if !fake.stopped || result.Status != StatusStopped {
+		t.Errorf("stopped = %v, status = %q, want the task stopped", fake.stopped, result.Status)
+	}
+	assertCleanedUp(t, fake)
+}
+
+func TestRunSucceedsWhenOnlyTheLogCannotBeRead(t *testing.T) {
+	fake := newFakeSemaphore()
+	fake.failReads = map[string]int{"tasks/output": 1000}
+	c := newTestClient(t, fake, 5*time.Second)
+
+	result, err := c.Run(context.Background(), testSpec())
+	if err != nil || !result.Succeeded() {
+		t.Fatalf("Run = %+v, %v, want the status of the task", result, err)
 	}
 	assertCleanedUp(t, fake)
 }

@@ -433,7 +433,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_SEMAPHORE_USERNAME` / `_PASSWORD` | | App | Semaphore login |
 | `AIAPP_SEMAPHORE_PROJECT` | `aiapp` | App | Semaphore project, created if missing |
 | `AIAPP_SEMAPHORE_PLAYBOOK_DIR` | `/ansible` | App | Playbook folder inside the Semaphore container |
-| `AIAPP_SEMAPHORE_POLL_INTERVAL` | `5s` | App | Task polling interval |
+| `AIAPP_SEMAPHORE_POLL_INTERVAL` | `5s` | App | Task polling interval. A task is given up after 24 failed checks in a row |
 | `AIAPP_SEMAPHORE_TIMEOUT` | `30m` | App | Limit per playbook task |
 | `AIAPP_SEMAPHORE_UI_URL` | | App | Browser address of Semaphore for `taskUrl` links |
 | `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | App | Stage directory, absolute path shared with Semaphore |
