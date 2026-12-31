@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sync"
 	"time"
@@ -46,6 +47,9 @@ type approvedDeploymentRecord struct {
 	approvedDeploymentReceipt
 	RequestHash          string `json:"requestHash"`
 	ReservedDeploymentID string `json:"reservedDeploymentId,omitempty"`
+	// Snapshot is the content the approval covers. Records written before it
+	// was kept have none, and are not applied.
+	Snapshot *approvalSnapshot `json:"snapshot,omitempty"`
 }
 
 type approvedDeployments struct {
@@ -132,15 +136,29 @@ func (s *approvedDeployments) submit(ctx context.Context, nsID string, input jso
 		},
 		RequestHash: digest,
 	}
-	previous, err := s.reserve(&record)
+	previous, err := s.find(&record)
 	if err != nil {
 		return nil, err
+	}
+	if previous == nil {
+		if record.Snapshot, err = s.engine.snapshot(ctx, nsID, deployment); errors.Is(err, errContentUnread) {
+			return nil, err
+		} else if err != nil {
+			// The run records what is wrong with the request, and AI-App does
+			// not take it without content.
+			log.Warn().Str("correlationId", req.CorrelationID).Str("error", err.Error()).
+				Msg("The content of the approved deployment is not known")
+		}
+		previous, err = s.reserve(&record)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if previous != nil {
 		return s.reconcile(ctx, *previous)
 	}
 	if record.ReservedDeploymentID != "" {
-		deployment.Submission = &model.NodeDeploymentSubmission{ID: record.ReservedDeploymentID}
+		deployment.Submission = record.submission()
 	}
 
 	run, err := s.engine.Deploy(ctx, nsID, *deployment)
@@ -174,19 +192,56 @@ func (s *approvedDeployments) submit(ctx context.Context, nsID string, input jso
 	return s.save(record)
 }
 
-func (s *approvedDeployments) reserve(record *approvedDeploymentRecord) (*approvedDeploymentRecord, error) {
+// submission is how AI-App is asked for the dry run of r.
+func (r *approvedDeploymentRecord) submission() *model.NodeDeploymentSubmission {
+	submission := &model.NodeDeploymentSubmission{ID: r.ReservedDeploymentID}
+	if r.Snapshot != nil {
+		submission.Content = r.Snapshot.Inference
+	}
+	return submission
+}
+
+// find returns the record of the same approval, or nil when there is none.
+func (s *approvedDeployments) find(record *approvedDeploymentRecord) (*approvedDeploymentRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	previous, found, err := s.records.Find(func(r *approvedDeploymentRecord) bool {
+	return s.findLocked(record)
+}
+
+func (s *approvedDeployments) findLocked(record *approvedDeploymentRecord) (*approvedDeploymentRecord, error) {
+	previous, found, damaged, err := s.records.FindDamaged(func(r *approvedDeploymentRecord) bool {
 		return r.CorrelationID == record.CorrelationID
 	})
+	if err == nil {
+		revision := 0
+		if found {
+			revision = previous.Revision
+		}
+		if err := checkJournal(s.records.Path(), record.CorrelationID, revision, damaged); err != nil {
+			return nil, err
+		}
+	}
 	if err == nil && found {
 		if previous.Namespace != record.Namespace || previous.RequestHash != record.RequestHash {
 			return nil, errors.New("correlationId already has a different approved request")
 		}
 		return previous, nil
 	}
-	if err == nil && s.engine.approvedApp != nil {
+	if err != nil {
+		log.Error().Err(err).Str("correlationId", record.CorrelationID).Msg("Failed to read the approved deployments")
+		return nil, errors.New("approved deployments could not be read")
+	}
+	return nil, nil
+}
+
+func (s *approvedDeployments) reserve(record *approvedDeploymentRecord) (*approvedDeploymentRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous, err := s.findLocked(record)
+	if err != nil || previous != nil {
+		return previous, err
+	}
+	if s.engine.approvedApp != nil {
 		record.ReservedDeploymentID, err = nodedeploy.NewDeploymentID()
 	}
 	if err == nil {
@@ -210,8 +265,7 @@ func (s *approvedDeployments) reconcile(ctx context.Context, record approvedDepl
 	}
 	var d model.NodeDeployment
 	step, ok := r.call(ctx, "read the approved dry-run", toolGetDeployment, map[string]string{"id": id}, &d)
-	if !ok || d.ID != id || !d.DryRun || d.Request.Submission == nil ||
-		*d.Request.Submission != (model.NodeDeploymentSubmission{ID: id}) {
+	if !ok || d.ID != id || !d.DryRun || !reflect.DeepEqual(d.Request.Submission, record.submission()) {
 		return record.approvedDeploymentReceipt, nil
 	}
 	staged := approvedDeploymentRequest{CorrelationID: record.CorrelationID, Revision: record.Revision, Deployment: d.Request}

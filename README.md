@@ -435,14 +435,14 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_SEMAPHORE_USERNAME` / `_PASSWORD` | | App | Semaphore login |
 | `AIAPP_SEMAPHORE_PROJECT` | `aiapp` | App | Semaphore project, created if missing |
 | `AIAPP_SEMAPHORE_PLAYBOOK_DIR` | `/ansible` | App | Playbook folder inside the Semaphore container |
-| `AIAPP_SEMAPHORE_POLL_INTERVAL` | `5s` | App | Task polling interval |
+| `AIAPP_SEMAPHORE_POLL_INTERVAL` | `5s` | App | Task polling interval. A task is given up after 24 failed checks in a row |
 | `AIAPP_SEMAPHORE_TIMEOUT` | `30m` | App | Limit per playbook task |
 | `AIAPP_SEMAPHORE_UI_URL` | | App | Browser address of Semaphore for `taskUrl` links |
 | `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | App | Stage directory, absolute path shared with Semaphore |
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | App | Open serving ports after a successful deployment |
 | `AIAPP_RECOMMENDER_MODEL` / `_APP` | | App | Name of a registered recommender in `internal/recommend`. Empty answers `501`; an unknown name stops startup |
 | `AIAPP_DEPLOYMENT_STORE_FILE` | | App | Deployment record file. Records in progress at the previous stop become `interrupted` |
-| `AIAPP_ENGINE_ARCHIVE_DIR` | `./data/engine-archive` | Engine | Engine run records |
+| `AIAPP_ENGINE_ARCHIVE_DIR` | `./data/engine-archive` | Engine | Engine run records. The task output a `status` run reads is kept up to the last 50 lines of each playbook; AI-App keeps the whole of it |
 | `AIAPP_ENGINE_REGISTRY_URL` / `_TOKEN` | | Engine | Agent registry to register the engine card with at startup |
 | `AIAPP_MOCK_RECOMMENDER_PORT` / `_TOKEN` | `8092` | Rec | Mock recommender port and bearer token |
 | `AIAPP_MOCK_NL_PORT` | `8093` | NL | Mock NL agent port |

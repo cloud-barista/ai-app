@@ -479,7 +479,7 @@ curl -sS -H "Authorization: Bearer $AIAPP_AUTH_TOKEN" "$AIAPP_URL/models?limit=2
 | GET | `/aiapp/apps` | 응용 목록 (버전, 파일, 포트). `name` 순, 페이지 (9-0) |
 | GET | `/aiapp/apps/{name}` | 응용 하나 (모든 버전) |
 | GET | `/aiapp/apps/{name}/versions/{version}` | 응용 한 버전 |
-| DELETE | `/aiapp/apps/{name}` | 응용 삭제 (모든 버전). 노드에 올라간 것은 그대로 |
+| DELETE | `/aiapp/apps/{name}` | 응용 삭제 (모든 버전). 노드에 올라간 것은 그대로. 쓴 버전 번호는 다시 쓰지 않아서, 같은 이름으로 다시 올리면 지우기 전 가장 높은 번호 다음부터 붙음 |
 | GET | `/aiapp/catalog/sync` | 카탈로그 자동 수집 상태: 켜짐, 실행 중, 다음 실행 시각, 출처마다 닿는지·받은 수·결과, 지운 수(`removed`) |
 | POST | `/aiapp/catalog/sync` | 지금 바로 수집. `202`, 이미 도는 중이면 `409`, 꺼져 있으면 `503` |
 | PUT | `/aiapp/credentials/dockerhub` | 수집이 로그인할 Docker Hub 계정 등록 (`username`, `token`). 있던 계정은 바꿔 씀. 다음 수집부터 쓰임 |

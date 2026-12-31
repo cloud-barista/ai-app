@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -109,7 +110,7 @@ func registerApprovedApplies(ctx context.Context, registry *tools.Registry, e *E
 	return nil
 }
 
-func (s *approvedApplies) submit(_ context.Context, nsID string, raw json.RawMessage) (any, error) {
+func (s *approvedApplies) submit(ctx context.Context, nsID string, raw json.RawMessage) (any, error) {
 	var req approvedApplyRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -124,54 +125,108 @@ func (s *approvedApplies) submit(_ context.Context, nsID string, raw json.RawMes
 		return nil, err
 	}
 
+	receipt, earlier, err := s.admit(nsID, req, digest, nil)
+	if err != nil || receipt != nil {
+		return receipt, err
+	}
+	// AI-App is asked without holding the lock. The content is compared with
+	// the approved one again there, when the deployment is created.
+	content, err := s.approvedContents(ctx, nsID, req, earlier)
+	if err != nil {
+		return nil, err
+	}
+	receipt, _, err = s.admit(nsID, req, digest, content)
+	return receipt, err
+}
+
+// admit reserves the revision of req and starts to apply it, or returns the
+// receipt of one that was sent before. A new revision needs content: without
+// it, admit returns no receipt but the earlier records of the flow, newest
+// first.
+func (s *approvedApplies) admit(nsID string, req approvedApplyRequest, digest string, content *applyContent) (any, []applyRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
-		return nil, errors.New("the apply worker is stopping")
+		return nil, nil, errors.New("the apply worker is stopping")
 	}
-	record, found, err := s.records.Find(func(r *applyRecord) bool { return r.CorrelationID == req.CorrelationID })
+	record, found, err := s.newest(func(r *applyRecord) bool { return r.CorrelationID == req.CorrelationID }, req.CorrelationID)
 	if err != nil {
-		return nil, errors.New("the apply journal could not be read")
+		return nil, nil, err
 	}
 	target := req.Inference.Targets[0].Key()
 	if found && (record.Namespace != nsID || record.Target != target ||
 		record.Request.Inference.Inference.RuntimeID != req.Inference.Inference.RuntimeID ||
 		record.Request.Application.App.Name != req.Application.App.Name ||
 		!reflect.DeepEqual(record.Request.Inference.PlacementReview, req.Inference.PlacementReview)) {
-		return nil, errors.New("the revision does not match the approved placement")
+		return nil, nil, errors.New("the revision does not match the approved placement")
 	}
 	if found && record.Revision == req.Revision {
 		if digest != record.RequestHash {
-			return nil, errors.New("the revision has a different approved body")
+			return nil, nil, errors.New("the revision has a different approved body")
 		}
 		if record.Status == applySucceeded || record.Status == applyFailed || s.active[target] == req.CorrelationID {
-			return record.applyReceipt, nil
+			return record.applyReceipt, nil, nil
 		}
 	} else {
 		if (found && (record.Revision != req.PreviousRevision || (record.Status != applySucceeded && record.Status != applyFailed))) ||
 			(!found && req.Revision != 1) {
-			return nil, errors.New("approve the next revision after the current apply has settled")
+			return nil, nil, errors.New("approve the next revision after the current apply has settled")
 		}
 		if !found {
 			if err := s.requireStagedInference(nsID, req); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		record, err = makeApplyRecord(nsID, req, digest, record)
+		if content == nil {
+			earlier, err := s.records.List(0)
+			if err != nil {
+				return nil, nil, errors.New("the apply journal could not be read")
+			}
+			return nil, slices.DeleteFunc(earlier, func(r applyRecord) bool {
+				return r.CorrelationID != req.CorrelationID || r.Namespace != nsID
+			}), nil
+		}
+		record, err = makeApplyRecord(nsID, req, digest, record, content)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if s.active[target] != "" {
-		return nil, errors.New("the node has an apply in progress")
+		return nil, nil, errors.New("the node has an apply in progress")
+	}
+	_, end, err := s.engine.begin(s.ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	record.Status = applyQueued
 	if err := s.save(record); err != nil {
-		return nil, err
+		end()
+		return nil, nil, err
 	}
 	s.active[target] = req.CorrelationID
-	go s.apply(*record)
-	return record.applyReceipt, nil
+	go func() {
+		defer end()
+		s.apply(*record)
+	}()
+	return record.applyReceipt, nil, nil
+}
+
+// newest finds the newest record of flow that match accepts, and refuses when a
+// damaged line of the journal may hold a newer one.
+func (s *approvedApplies) newest(match func(*applyRecord) bool, flow string) (*applyRecord, bool, error) {
+	record, found, damaged, err := s.records.FindDamaged(match)
+	if err != nil {
+		log.Error().Err(err).Str("correlationId", flow).Msg("Failed to read the apply journal")
+		return nil, false, errors.New("the apply journal could not be read")
+	}
+	revision := 0
+	if found {
+		revision = record.Revision
+	}
+	if err := checkJournal(s.records.Path(), flow, revision, damaged); err != nil {
+		return nil, false, err
+	}
+	return record, found, nil
 }
 
 func validateApprovedApply(nsID string, req approvedApplyRequest) error {
@@ -222,7 +277,7 @@ func (s *approvedApplies) requireStagedInference(nsID string, req approvedApplyR
 	return nil
 }
 
-func makeApplyRecord(nsID string, req approvedApplyRequest, digest string, previous *applyRecord) (*applyRecord, error) {
+func makeApplyRecord(nsID string, req approvedApplyRequest, digest string, previous *applyRecord, content *applyContent) (*applyRecord, error) {
 	r := &applyRecord{
 		applyReceipt: applyReceipt{
 			CorrelationID: req.CorrelationID, Revision: req.Revision, PreviousRevision: req.PreviousRevision,
@@ -235,7 +290,7 @@ func makeApplyRecord(nsID string, req approvedApplyRequest, digest string, previ
 	if previous != nil {
 		infPrevious = lastAdmitted(previous.Inference, previous.InferenceSubmission)
 		appPrevious = lastAdmitted(previous.Application, previous.AppSubmission)
-		if previous.Inference.Status == applySucceeded && sameDeployInput(req.Inference, previous.Request.Inference) {
+		if reusesInference(req, previous) {
 			r.Inference = previous.Inference
 			if previous.Application.Status == applySucceeded && sameDeployInput(req.Application, previous.Request.Application) {
 				return nil, errors.New("the approved configuration already serves on this node")
@@ -247,13 +302,13 @@ func makeApplyRecord(nsID string, req approvedApplyRequest, digest string, previ
 		if err != nil {
 			return nil, err
 		}
-		r.InferenceSubmission = &model.NodeDeploymentSubmission{ID: id, PreviousDeploymentID: infPrevious}
+		r.InferenceSubmission = &model.NodeDeploymentSubmission{ID: id, PreviousDeploymentID: infPrevious, Content: content.inference}
 	}
 	appID, err := nodedeploy.NewDeploymentID()
 	if err != nil {
 		return nil, err
 	}
-	r.AppSubmission = &model.NodeDeploymentSubmission{ID: appID, PreviousDeploymentID: appPrevious}
+	r.AppSubmission = &model.NodeDeploymentSubmission{ID: appID, PreviousDeploymentID: appPrevious, Content: content.app}
 	boundID := r.Inference.DeploymentID
 	if r.InferenceSubmission != nil {
 		boundID = r.InferenceSubmission.ID
@@ -346,7 +401,9 @@ func (s *approvedApplies) deploy(ctx context.Context, nsID string, req DeployInp
 	switch {
 	case run.Status == RunSucceeded && result.DeploymentID != "":
 		result.Status = applySucceeded
-	case run.Status == RunFailed && result.DeploymentID == "":
+	case run.Status == RunFailed && result.DeploymentID == "" && ctx.Err() == nil && !s.engine.stopped():
+		// A run the engine cut short by stopping goes on when the request is
+		// sent again.
 		result.Status = applyFailed
 	}
 	return result

@@ -28,7 +28,9 @@ import (
 )
 
 const (
-	shutdownTimeout = 10 * time.Second
+	// shutdownTimeout bounds ending the runs and the HTTP server. Closing the
+	// MCP sessions comes after it, and docker stops waiting after 10 seconds.
+	shutdownTimeout = 7 * time.Second
 	// probeTimeout bounds the startup connection attempt to the AI-App service.
 	probeTimeout = 5 * time.Second
 	// mcpClientName is how the engine introduces itself to the AI-App MCP server.
@@ -138,11 +140,18 @@ func main() {
 	cancelRegister()
 	stopApply()
 
+	// The runs are ended beside the HTTP server: the requests they answer keep
+	// it from stopping.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Error().Err(err).Msg("Graceful shutdown failed")
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- server.Shutdown(shutdownCtx) }()
+	if err := automation.Shutdown(shutdownCtx); err != nil {
+		log.Error().Err(err).Msg("Graceful shutdown failed: the runs in progress are not archived")
 		os.Exit(1)
+	}
+	if err := <-serverDone; err != nil {
+		log.Warn().Err(err).Msg("Connections were still open when the engine stopped")
 	}
 	_ = appClient.Close()
 	log.Info().Msg("Automation engine stopped")

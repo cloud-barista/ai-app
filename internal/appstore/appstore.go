@@ -8,6 +8,10 @@
 //	<root>/<name>/<version>/script.sh       deployment script
 //	<root>/<name>/<version>/meta.json       version, file digests, ports, creation time
 //
+// A deleted application keeps its highest version directory, marked in its meta
+// file and without the uploaded content. The number of a version is therefore
+// never given to another content, which an approval of the version relies on.
+//
 // A version is written in a staging directory under the root and renamed into
 // place, so a crash mid-upload never leaves a half written version behind.
 package appstore
@@ -51,9 +55,11 @@ const (
 	dirPerm    = 0o750
 	filePerm   = 0o640
 	scriptPerm = 0o750
-	// stagingDir holds versions being written and applications being
-	// deleted. Its leading "." keeps it apart from application names.
+	// stagingDir holds versions being written and the marks of applications
+	// being deleted. Its leading "." keeps it apart from application names.
 	stagingDir = ".staging"
+	// deletedScript stands in for the script of a deleted version.
+	deletedScript = "echo 'this application version was deleted' >&2\nexit 1\n"
 )
 
 // ErrNotFound is returned when no application has a name.
@@ -80,6 +86,9 @@ type Store struct {
 	root      string
 	maxUpload int64
 	apps      map[string][]model.AppVersion
+	// last is the highest version number each name ever had, deleted
+	// applications included.
+	last map[string]int
 }
 
 // metaBody is the layout of a version's meta file. The script is kept in its
@@ -89,6 +98,8 @@ type metaBody struct {
 	Files     []model.AppFile `json:"files"`
 	Ports     []int           `json:"ports,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
+	// Deleted says that this version and every one below it were deleted.
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // Open builds a Store on the directory root, creating it when missing, and
@@ -107,7 +118,7 @@ func Open(root string, maxUploadBytes int64) (*Store, error) {
 	if maxUploadBytes <= 0 {
 		maxUploadBytes = DefaultMaxUploadBytes
 	}
-	s := &Store{root: abs, maxUpload: maxUploadBytes, apps: make(map[string][]model.AppVersion)}
+	s := &Store{root: abs, maxUpload: maxUploadBytes, apps: make(map[string][]model.AppVersion), last: make(map[string]int)}
 
 	if err := os.MkdirAll(abs, dirPerm); err != nil {
 		return nil, fmt.Errorf("failed to prepare ai application store %q: %w", abs, err)
@@ -156,37 +167,77 @@ func (s *Store) load(name string) ([]model.AppVersion, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read ai application %q: %w", dir, err)
 	}
-	versions := make([]model.AppVersion, 0, len(entries))
+	numbers := make([]int, 0, len(entries))
 	for _, entry := range entries {
 		number, err := strconv.Atoi(entry.Name())
 		if err != nil || !entry.IsDir() || number < 1 || strconv.Itoa(number) != entry.Name() {
 			return nil, fmt.Errorf("ai application %q holds %q, which is not a version directory", dir, entry.Name())
 		}
-		v, err := readVersion(filepath.Join(dir, entry.Name()))
+		numbers = append(numbers, number)
+	}
+	// From the highest down: a deleted version ends the list, and what a
+	// deletion that was cut short left below it is not read.
+	slices.Sort(numbers)
+	versions := make([]model.AppVersion, 0, len(numbers))
+	for _, number := range slices.Backward(numbers) {
+		versionDir := filepath.Join(dir, strconv.Itoa(number))
+		v, deleted, err := readVersion(versionDir)
 		if err != nil {
 			return nil, err
 		}
 		if v.Version != number {
-			return nil, fmt.Errorf("ai application version %q records version %d", filepath.Join(dir, entry.Name()), v.Version)
+			return nil, fmt.Errorf("ai application version %q records version %d", versionDir, v.Version)
+		}
+		if deleted {
+			s.clearDeleted(name, number)
+			break
 		}
 		versions = append(versions, *v)
 	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i].Version < versions[j].Version })
+	if len(numbers) > 0 {
+		s.last[name] = numbers[len(numbers)-1]
+	}
+	slices.Reverse(versions)
 	return versions, nil
 }
 
-func readVersion(dir string) (*model.AppVersion, error) {
+// clearDeleted removes what the version directories of a deleted application
+// hold, up to version number, but keeps that one with its meta file. A failure
+// is logged and made up for at the next start.
+func (s *Store) clearDeleted(name string, number int) {
+	dir := filepath.Join(s.root, name)
+	kept := filepath.Join(dir, strconv.Itoa(number))
+	errs := []error{os.RemoveAll(filepath.Join(kept, FilesDir)),
+		os.WriteFile(filepath.Join(kept, ScriptFile), []byte(deletedScript), scriptPerm)}
+	entries, err := os.ReadDir(dir)
+	errs = append(errs, err)
+	for _, entry := range entries {
+		if n, err := strconv.Atoi(entry.Name()); err == nil && n < number {
+			errs = append(errs, os.RemoveAll(filepath.Join(dir, entry.Name())))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		log.Warn().Err(err).Str("app", name).Msg("Failed to remove deleted AI application files; they are removed at the next start")
+	}
+}
+
+// readVersion reads a version directory. deleted says that the version was
+// deleted: only its number is then read.
+func readVersion(dir string) (version *model.AppVersion, deleted bool, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, MetaFile))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read ai application version %q: %w", dir, err)
+		return nil, false, fmt.Errorf("failed to read ai application version %q: %w", dir, err)
 	}
 	var meta metaBody
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		return nil, fmt.Errorf("failed to decode ai application version %q: %w", dir, err)
+		return nil, false, fmt.Errorf("failed to decode ai application version %q: %w", dir, err)
+	}
+	if meta.Deleted {
+		return &model.AppVersion{Version: meta.Version}, true, nil
 	}
 	script, err := os.ReadFile(filepath.Join(dir, ScriptFile))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read ai application script %q: %w", dir, err)
+		return nil, false, fmt.Errorf("failed to read ai application script %q: %w", dir, err)
 	}
 	v := model.AppVersion{Version: meta.Version, Script: string(script), Files: meta.Files, Ports: meta.Ports,
 		CreatedAt: meta.CreatedAt}
@@ -194,18 +245,18 @@ func readVersion(dir string) (*model.AppVersion, error) {
 		v.Files = []model.AppFile{}
 	}
 	if err := v.Validate(); err != nil {
-		return nil, fmt.Errorf("ai application version %q is invalid: %w", dir, err)
+		return nil, false, fmt.Errorf("ai application version %q is invalid: %w", dir, err)
 	}
 	for _, f := range v.Files {
 		info, err := os.Stat(filepath.Join(dir, FilesDir, f.Name))
 		if err != nil {
-			return nil, fmt.Errorf("ai application version %q misses file %q: %w", dir, f.Name, err)
+			return nil, false, fmt.Errorf("ai application version %q misses file %q: %w", dir, f.Name, err)
 		}
 		if info.Size() != f.SizeBytes {
-			return nil, fmt.Errorf("ai application version %q file %q is %d bytes, meta says %d", dir, f.Name, info.Size(), f.SizeBytes)
+			return nil, false, fmt.Errorf("ai application version %q file %q is %d bytes, meta says %d", dir, f.Name, info.Size(), f.SizeBytes)
 		}
 	}
-	return &v, nil
+	return &v, false, nil
 }
 
 // MaxUploadBytes reports the bound on the script and files of one upload.
@@ -215,7 +266,7 @@ func (s *Store) MaxUploadBytes() int64 {
 
 // Register stores script, the ports the application serves and files as the
 // next version of the application name: version 1 for a new name, one above
-// its highest version otherwise. Files keep their order. The script and files
+// the highest version it ever had otherwise. Files keep their order. The script and files
 // together may not exceed MaxUploadBytes.
 func (s *Store) Register(ctx context.Context, name, script string, ports []int, files []File) (*model.AppVersion, error) {
 	if err := model.ValidateAppName(name); err != nil {
@@ -283,10 +334,7 @@ func (s *Store) Register(ctx context.Context, name, script string, ports []int, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	existing := s.apps[name]
-	v.Version = 1
-	if len(existing) > 0 {
-		v.Version = existing[len(existing)-1].Version + 1
-	}
+	v.Version = s.last[name] + 1
 	meta, err := json.MarshalIndent(metaBody{Version: v.Version, Files: v.Files, Ports: v.Ports, CreatedAt: v.CreatedAt}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode ai application %q meta: %w", name, err)
@@ -303,6 +351,7 @@ func (s *Store) Register(ctx context.Context, name, script string, ports []int, 
 	}
 	committed = true
 	s.apps[name] = append(existing, v)
+	s.last[name] = v.Version
 
 	log.Info().Str("app", name).Int("version", v.Version).Int("files", len(v.Files)).
 		Msg("Registered AI application version")
@@ -374,33 +423,41 @@ func (s *Store) List(ctx context.Context) []model.App {
 	return out
 }
 
-// Delete removes an application with every version, from memory and disk.
+// Delete removes an application with every version, from memory and disk. The
+// number of its highest version stays taken.
 func (s *Store) Delete(ctx context.Context, name string) error {
 	s.mu.Lock()
-	if _, ok := s.apps[name]; !ok {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	versions, ok := s.apps[name]
+	if !ok {
 		return fmt.Errorf("%w: %s", ErrNotFound, name)
 	}
-	// The directory is moved out of the store first so that it disappears at
-	// once; removing its content can then fail without leaving a partial
-	// application, and Open clears what is left in staging.
-	trash, err := os.MkdirTemp(filepath.Join(s.root, stagingDir), "deleted-"+name+"-*")
-	if err != nil {
-		s.mu.Unlock()
-		return fmt.Errorf("failed to delete ai application %q: %w", name, err)
-	}
-	if err := os.Rename(filepath.Join(s.root, name), filepath.Join(trash, name)); err != nil {
-		_ = os.Remove(trash)
-		s.mu.Unlock()
+	// Marking the highest version deletes the application at once. Removing
+	// the content can then fail without leaving a partial application.
+	highest := versions[len(versions)-1]
+	if err := s.markDeleted(name, highest); err != nil {
 		return fmt.Errorf("failed to delete ai application %q: %w", name, err)
 	}
 	delete(s.apps, name)
-	s.mu.Unlock()
-
-	if err := os.RemoveAll(trash); err != nil {
-		log.Warn().Err(err).Str("dir", trash).Msg("Failed to remove deleted AI application files; they are removed at the next start")
-	}
+	s.clearDeleted(name, highest.Version)
 	log.Info().Str("app", name).Msg("Deleted AI application")
+	return nil
+}
+
+func (s *Store) markDeleted(name string, v model.AppVersion) error {
+	meta, err := json.MarshalIndent(metaBody{Version: v.Version, Files: []model.AppFile{}, CreatedAt: v.CreatedAt, Deleted: true}, "", "  ")
+	if err != nil {
+		return err
+	}
+	staged := filepath.Join(s.root, stagingDir, "deleted-"+name)
+	if err := os.WriteFile(staged, append(meta, '\n'), filePerm); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	if err := os.Rename(staged, filepath.Join(s.root, name, strconv.Itoa(v.Version), MetaFile)); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
 	return nil
 }
 

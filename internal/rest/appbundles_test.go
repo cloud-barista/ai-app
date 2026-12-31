@@ -145,8 +145,8 @@ func TestAppBundleRoutes(t *testing.T) {
 	if rec := do(s, http.MethodGet, "/aiapp/apps/open-webui", ""); rec.Code != http.StatusNotFound {
 		t.Errorf("get after delete = %d, want 404", rec.Code)
 	}
-	if _, err := os.Stat(filepath.Join(root, "open-webui")); !os.IsNotExist(err) {
-		t.Errorf("application directory after delete: %v", err)
+	if left, err := filepath.Glob(filepath.Join(root, "open-webui", "*", "files")); err != nil || len(left) != 0 {
+		t.Errorf("uploaded files after delete: %v, %v", left, err)
 	}
 	if rec := do(s, http.MethodDelete, "/aiapp/apps/open-webui", ""); rec.Code != http.StatusNotFound {
 		t.Errorf("second delete = %d, want 404", rec.Code)

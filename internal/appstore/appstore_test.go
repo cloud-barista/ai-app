@@ -106,8 +106,14 @@ func TestDeleteRemovesEveryVersion(t *testing.T) {
 	if err := s.Delete(ctx, "langflow"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "langflow")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("application directory still there: %v", err)
+	var left []string
+	if err := filepath.WalkDir(filepath.Join(root, "langflow"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			left = append(left, filepath.Base(path))
+		}
+		return err
+	}); err != nil || !slices.Equal(left, []string{MetaFile, ScriptFile}) {
+		t.Errorf("files left after Delete = %v, %v; want the mark of the highest version only", left, err)
 	}
 	if _, err := s.Get(ctx, "langflow"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Get after Delete = %v", err)
@@ -120,9 +126,57 @@ func TestDeleteRemovesEveryVersion(t *testing.T) {
 		t.Errorf("staging after delete = %v, %v", staged, err)
 	}
 
-	v, err := s.Register(ctx, "langflow", "true\n", nil, nil)
-	if err != nil || v.Version != 1 {
-		t.Errorf("Register after Delete = %+v, %v; want version 1", v, err)
+	// No number is given twice, whether or not the store was opened again.
+	for want := 3; want <= 5; want++ {
+		v, err := s.Register(ctx, "langflow", "true\n", nil, files("b.txt", "b"))
+		if err != nil || v.Version != want {
+			t.Fatalf("Register after Delete = %+v, %v; want version %d", v, err, want)
+		}
+		if want == 4 {
+			if app, err := s.Get(ctx, "langflow"); err != nil || len(app.Versions) != 1 {
+				t.Errorf("Get = %+v, %v; want the versions registered after the deletion only", app, err)
+			}
+		}
+		if err := s.Delete(ctx, "langflow"); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if s, err = Open(root, 0); err != nil {
+			t.Fatalf("Open with a deleted application: %v", err)
+		}
+		if list := s.List(ctx); len(list) != 0 {
+			t.Errorf("List after a restart = %+v, want the deleted application gone", list)
+		}
+	}
+}
+
+func TestOpenFinishesADeletionCutShort(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	s, err := Open(root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last *model.AppVersion
+	for range 3 {
+		if last, err = s.Register(ctx, "langflow", "true\n", nil, files("a.txt", "a")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.markDeleted("langflow", *last); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, "langflow"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get = %v, want ErrNotFound", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "langflow"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "3" {
+		t.Errorf("version directories = %v, %v; want 3 only", entries, err)
+	}
+	if v, err := s.Register(ctx, "langflow", "true\n", nil, nil); err != nil || v.Version != 4 {
+		t.Errorf("Register = %+v, %v; want version 4", v, err)
 	}
 }
 

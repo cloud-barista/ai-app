@@ -30,6 +30,8 @@ const nodeTestKey = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\ncmVzdC10ZXN0LWtle
 type countingRunner struct {
 	mu   sync.Mutex
 	runs int
+	// holdDown, when set, keeps compose-down running until it is closed.
+	holdDown chan struct{}
 }
 
 func (r *countingRunner) Run(ctx context.Context, spec semaphore.RunSpec) (*semaphore.RunResult, error) {
@@ -37,6 +39,9 @@ func (r *countingRunner) Run(ctx context.Context, spec semaphore.RunSpec) (*sema
 	r.runs++
 	id := r.runs
 	r.mu.Unlock()
+	if r.holdDown != nil && spec.Playbook == nodedeploy.PlaybookComposeDown {
+		<-r.holdDown
+	}
 	return &semaphore.RunResult{TaskID: id, Status: semaphore.StatusSuccess, Output: []string{"ran " + spec.Playbook}}, nil
 }
 
@@ -108,6 +113,7 @@ func newNodeDeployServer(t *testing.T, dryRun bool) (*Server, *countingRunner, *
 
 	registry := tools.NewRegistry(dryRun)
 	tools.RegisterModels(registry, models)
+	tools.RegisterApps(registry, apps)
 	tools.RegisterNodeDeploy(registry, svc)
 	cfg := &config.Config{
 		Engine:    config.EngineConfig{URL: "http://127.0.0.1:1"},
@@ -131,6 +137,9 @@ const nodeAppBody = `{"type":"app","targets":[{"kind":"node","nsId":"etri","infr
 
 func TestNodeDeploymentRoutes(t *testing.T) {
 	s, runner, controls := newNodeDeployServer(t, false)
+	runner.holdDown = make(chan struct{})
+	releaseDown := sync.OnceFunc(func() { close(runner.holdDown) })
+	t.Cleanup(releaseDown)
 
 	rec := sendNodeJSON(s, http.MethodPost, "/aiapp/deployments", nodeAppBody)
 	if rec.Code != http.StatusAccepted {
@@ -213,6 +222,7 @@ func TestNodeDeploymentRoutes(t *testing.T) {
 	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"status":"removing"`) {
 		t.Fatalf("DELETE = %d: %s", rec.Code, rec.Body.String())
 	}
+	releaseDown()
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		rec = sendNodeJSON(s, http.MethodGet, "/aiapp/deployments/"+created.ID, "")

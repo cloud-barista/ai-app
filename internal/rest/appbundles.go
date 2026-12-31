@@ -241,7 +241,7 @@ func (h *Handler) RestGetAppBundleVersion(c echo.Context) error {
 // RestDeleteAppBundle godoc
 // @ID DeleteApp
 // @Summary Delete an AI application
-// @Description Remove an AI application with every version and its stored files. Applications already deployed on nodes are untouched
+// @Description Remove an AI application with every version and its stored files. Applications already deployed on nodes are untouched. The version numbers stay taken: the next upload under the name gets the number after the highest one it ever had
 // @Tags [App] AI Applications
 // @Produce json
 // @Param name path string true "Application name"

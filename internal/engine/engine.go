@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -51,6 +52,9 @@ var (
 	ErrInvalidInput = errors.New("invalid workflow input")
 	// ErrRunNotFound is returned when no archived run has the asked identifier.
 	ErrRunNotFound = errors.New("run not found")
+	// ErrStopping is why a run ended early, or was not started, when the
+	// engine stops.
+	ErrStopping = errors.New("the automation engine is stopping")
 )
 
 // AppClient is the AI-App MCP client the engine works through.
@@ -72,6 +76,23 @@ type Engine struct {
 	runs         *archive.Log[Run]
 	waitTimeout  time.Duration
 	waitInterval time.Duration
+
+	// dryRunFailed is when AI-App last did not answer DryRun.
+	dryRunMu     sync.Mutex
+	dryRunFailed time.Time
+
+	// healing holds what the heals in progress work on: the deployment read
+	// and every place its request deploys to.
+	healMu  sync.Mutex
+	healing map[string]bool
+
+	// stopping is cancelled when the engine stops, and running counts what has
+	// to be archived before it may exit. runMu keeps a run from starting once
+	// Shutdown waits.
+	stopping context.Context
+	stop     context.CancelCauseFunc
+	runMu    sync.Mutex
+	running  sync.WaitGroup
 }
 
 // Option configures an Engine.
@@ -103,12 +124,63 @@ func New(app AppClient, runs *archive.Log[Run], opts ...Option) *Engine {
 		runs:         runs,
 		waitTimeout:  defaultWaitTimeout,
 		waitInterval: defaultWaitInterval,
+		healing:      map[string]bool{},
 	}
+	e.stopping, e.stop = context.WithCancelCause(context.Background())
 	for _, opt := range opts {
 		opt(e)
 	}
 	return e
 }
+
+// begin opens work Shutdown waits for, until end is called. The context it
+// returns also ends when the engine stops.
+func (e *Engine) begin(ctx context.Context) (runCtx context.Context, end func(), err error) {
+	e.runMu.Lock()
+	defer e.runMu.Unlock()
+	if e.stopping.Err() != nil {
+		return nil, nil, ErrStopping
+	}
+	e.running.Add(1)
+	runCtx, cancel := context.WithCancelCause(ctx)
+	detach := context.AfterFunc(e.stopping, func() { cancel(ErrStopping) })
+	return runCtx, func() {
+		detach()
+		cancel(nil)
+		e.running.Done()
+	}, nil
+}
+
+func (e *Engine) stopped() bool { return e.stopping.Err() != nil }
+
+// Shutdown ends the runs in progress, which archives each as far as it came,
+// and waits for that until ctx ends. A deployment AI-App accepted goes on
+// there. No run starts after it.
+func (e *Engine) Shutdown(ctx context.Context) error {
+	e.runMu.Lock()
+	e.stop(ErrStopping)
+	e.runMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		e.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("engine runs are still in progress: %w", ctx.Err())
+	}
+}
+
+const (
+	// dryRunTimeout bounds the connection DryRun makes.
+	dryRunTimeout = 3 * time.Second
+	// dryRunRetry is how long DryRun does not try again after AI-App did not
+	// answer. The state is asked for once per tool when a server or a tool
+	// list is built, and each would wait.
+	dryRunRetry = 10 * time.Second
+)
 
 // DryRun reports the dry-run state of the AI-App service, connecting once if
 // there is no session yet. It reads true when the service cannot be reached,
@@ -117,7 +189,20 @@ func (e *Engine) DryRun(ctx context.Context) bool {
 	if _, dryRun, connected := e.app.Cached(); connected {
 		return dryRun
 	}
-	if err := e.app.Prepare(ctx); err != nil {
+	e.dryRunMu.Lock()
+	defer e.dryRunMu.Unlock()
+	if _, dryRun, connected := e.app.Cached(); connected {
+		return dryRun
+	}
+	if time.Since(e.dryRunFailed) < dryRunRetry {
+		return true
+	}
+	connectCtx, cancel := context.WithTimeout(ctx, dryRunTimeout)
+	defer cancel()
+	if err := e.app.Prepare(connectCtx); err != nil {
+		if ctx.Err() == nil {
+			e.dryRunFailed = time.Now()
+		}
 		return true
 	}
 	return e.app.DryRun()
@@ -319,8 +404,23 @@ func (r *runner) call(ctx context.Context, name, tool string, input any, out any
 	return step, true
 }
 
-// invoke calls one AI-App tool and returns its JSON result.
+// invoke calls one AI-App tool and returns its JSON result. A tool that changes
+// something is not called when AI-App came back with another dry-run state than
+// the run started with: the run would report, and may have been allowed, the
+// other one.
 func (r *runner) invoke(ctx context.Context, tool string, input any) (json.RawMessage, error) {
+	if tool == toolCreateDeployment || tool == toolControlNode {
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		if r.engine.app.DryRun() != r.run.DryRun {
+			return nil, fmt.Errorf("the AI-App dry-run state changed from %v to %v during the run, so %s was not called",
+				r.run.DryRun, !r.run.DryRun, tool)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = withGrace(ctx, writeGrace)
+		defer cancel()
+	}
 	if request, ok := input.(DeployInput); tool == toolCreateDeployment && ok && request.Submission != nil {
 		client := r.engine.approvedApp
 		if client == nil {
@@ -332,6 +432,26 @@ func (r *runner) invoke(ctx context.Context, tool string, input any) (json.RawMe
 		return callApp(ctx, client, r.nsID, tool, input)
 	}
 	return callApp(ctx, r.engine.app, r.nsID, tool, input)
+}
+
+// writeGrace is how long a call that changes something goes on after its caller
+// is gone or the engine stops, so that the run still records what it made.
+const writeGrace = 3 * time.Second
+
+// withGrace returns a context that ends grace after ctx.
+func withGrace(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	graced, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	detach := context.AfterFunc(ctx, func() {
+		select {
+		case <-graced.Done():
+		case <-time.After(grace):
+			cancel()
+		}
+	})
+	return graced, func() {
+		detach()
+		cancel()
+	}
 }
 
 // callApp calls one AI-App tool in nsID and returns its JSON result.
@@ -434,13 +554,58 @@ func (r *runner) finish() *Run {
 		run.Message = r.message
 	}
 
-	if err := r.engine.runs.Append(*run); err != nil {
+	if err := r.engine.runs.Append(archived(*run)); err != nil {
 		// The run already happened; losing its record costs the archive an
 		// input, so it is logged loudly rather than failing the caller.
 		log.Error().Err(err).Str("runId", run.RunID).Msg("Failed to archive engine run")
 	} else {
 		log.Info().Str("runId", run.RunID).Str("workflow", run.Workflow).Str("nsId", run.Namespace).
 			Str("status", string(run.Status)).Int("steps", len(run.Steps)).Msg("Archived engine run")
+	}
+	return run
+}
+
+// The archive keeps this much of the task output get_deployment_logs gives: the
+// end of each playbook's output, with long lines cut.
+const (
+	archivedLogLines    = 50
+	archivedLogLineSize = 1024
+)
+
+// archived is run as the archive keeps it: with the end of the task output
+// only. AI-App keeps the whole of it with the deployment.
+func archived(run Run) Run {
+	run.Steps = append([]Step{}, run.Steps...)
+	for i := range run.Steps {
+		step := &run.Steps[i]
+		if step.Tool != toolGetDeploymentLogs || len(step.Output) == 0 {
+			continue
+		}
+		var logs model.NodeDeploymentLogs
+		if json.Unmarshal(step.Output, &logs) != nil {
+			continue
+		}
+		cut := false
+		for _, node := range logs.Nodes {
+			for j := range node.Steps {
+				lines := node.Steps[j].Output
+				if over := len(lines) - archivedLogLines; over > 0 {
+					lines, cut = lines[over:], true
+				}
+				for k, line := range lines {
+					if len(line) > archivedLogLineSize {
+						lines[k], cut = strings.ToValidUTF8(line[:archivedLogLineSize], "")+"...", true
+					}
+				}
+				node.Steps[j].Output = lines
+			}
+		}
+		if !cut {
+			continue
+		}
+		if output, err := json.Marshal(logs); err == nil {
+			step.Output = output
+		}
 	}
 	return run
 }

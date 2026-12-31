@@ -113,9 +113,9 @@ func (s *approvedApplies) observeWindow(ctx context.Context, nsID string, q obse
 func (s *approvedApplies) observedApply(nsID string, q observationQuery) (*applyRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	record, found, err := s.records.Find(func(r *applyRecord) bool {
+	record, found, err := s.newest(func(r *applyRecord) bool {
 		return r.CorrelationID == q.CorrelationID && r.Namespace == nsID
-	})
+	}, q.CorrelationID)
 	if err != nil || !found || record.Revision != q.Revision || record.Status != applySucceeded || s.active[record.Target] != "" {
 		return nil, errors.New("the requested revision is not the currently settled apply")
 	}
@@ -155,7 +155,7 @@ func (s *approvedApplies) requireServingPair(ctx context.Context, r *applyRecord
 	if err := app.Prepare(ctx); err != nil {
 		return errors.New("the serving placement could not be checked")
 	}
-	raw, err := callApp(ctx, app, place.Namespace, "list_endpoints", map[string]any{
+	raw, err := callApp(ctx, app, place.Namespace, toolListEndpoints, map[string]any{
 		"nsId": place.Namespace, "infraId": place.InfraID, "nodeId": place.NodeID,
 		"available": true, "limit": model.MaxPageLimit,
 	})

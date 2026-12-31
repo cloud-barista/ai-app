@@ -191,6 +191,8 @@ type NodeDeploymentSubmission struct {
 	ID string `json:"id"`
 	// PreviousDeploymentID is the last accepted deployment for this work key, or empty for a free placement.
 	PreviousDeploymentID string `json:"previousDeploymentId,omitempty"`
+	// Content is what the names in the request stood for when it was approved.
+	Content *ApprovedContent `json:"content,omitempty"`
 }
 
 // NodeDeploymentReq deploys an inference service or an application onto

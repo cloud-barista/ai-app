@@ -82,8 +82,34 @@ jq '{
 | `queued` | 배포 작업이 진행 중이다. 조회 경로에서 두 단계 결과를 확인한다. |
 | `succeeded` | 두 배포가 준비됐다. 변경하지 않은 추론 서비스를 사용한 Revision은 이전 추론 배포 ID를 반환한다. |
 | `failed` | 엔진 Run으로 실패 단계를 확인한다. 응용 단계만 실패했으면 같은 구성을 새 Revision으로 승인해 응용부터 다시 적용한다. |
-| `confirmation_pending` | 생성 응답이 유실됐거나 후속 상태를 확인하지 못한 경우다. 기존 Run과 배포 기록을 대조한다. 같은 승인 본문을 보내면 예약한 제출 ID로 이미 수락된 배포의 상태부터 확인한다. AI-App 재시작으로 배포 상태가 `interrupted`이면 노드 상태 확인이 필요하다. |
+| `confirmation_pending` | 생성 응답이 유실됐거나, 엔진이 적용 도중 멈췄거나, 후속 상태를 확인하지 못한 경우다. 기존 Run과 배포 기록을 대조한다. 같은 승인 본문을 보내면 예약한 제출 ID로 이미 수락된 배포의 상태부터 확인한다. AI-App 재시작으로 배포 상태가 `interrupted`이면 노드 상태 확인이 필요하다. |
 
 업데이트는 직전 완료 또는 실패 Revision 다음 번호를 사용한다. 노드, 런타임 ID와 응용 이름으로 같은 배포 위치를 확인한다. 응용 버전만 바꾸면 추론 서비스를 재사용한다. vLLM의 `inference.inference.args`에 `["--max-num-seqs", "16"]`을 넣으면 추론 서비스를 재배포하고 응용을 새 추론 배포에 연결한다. 이전 구성으로 복구할 때는 호환성을 확인한 뒤 해당 구성을 새 Revision으로 승인한다.
 
 승인 본문은 AI-Ops의 `runs/aiapp-apply/{correlation_id}/{revision}.json`, 실행 단계 기록은 엔진 아카이브의 `approved-deployments/apply/runs.jsonl`에 저장한다. 배포 서비스는 제출 ID가 같은 요청을 한 번만 수락하고, 현재 배포 ID가 승인된 이전 ID와 달라졌으면 교체를 거부한다.
+
+## 승인한 내용과 배포되는 내용
+
+승인 본문에는 모델 ID, 아티팩트 ID, 응용 이름과 버전만 있다. 같은 이름 아래의 내용이 승인 뒤에 바뀌면 엔진과 AI-App이 적용을 거절한다. 오류는 `the deployment is not what was approved`로 시작하고 무엇이 어떻게 바뀌었는지 적는다.
+
+| 대상 | 대조하는 것 |
+| --- | --- |
+| 추론 | 카탈로그 아티팩트의 `source`, `ref`, `format`, 그 런타임의 `args`, 모델의 embedding 작업 여부, 런타임 이미지 |
+| 응용 | 스크립트, 파일마다의 이름과 내용, 포트를 합친 SHA-256 |
+
+모델의 설명·크기·검증 시각처럼 배포 결과를 바꾸지 않는 값은 대조하지 않는다.
+
+- `stage_approved_deployment`를 처음 받을 때 모델 내용과, 그때 올라와 있는 모든 응용 버전의 SHA-256을 준비 기록에 저장한다. Revision 1은 이 내용과 같아야 적용된다. 준비한 뒤에 올린 응용 버전은 Revision 1로 적용할 수 없다. 응용을 먼저 올리고 준비한다.
+- 다음 Revision이 앞에서 쓴 모델이나 응용 버전을 다시 쓰면 앞에서 승인한 내용과 대조한다. 처음 나오는 모델이나 버전은 `apply_approved_revision`을 받은 때의 내용으로 고정한다. AI-App을 올려 런타임 이미지가 바뀌었으면 다음 Revision은 새 이미지로 적용된다.
+- AI-App은 배포를 수락할 때 다시 대조하고, 응용은 노드로 보낼 폴더에 복사한 파일로 한 번 더 대조한다.
+- 응용을 삭제하고 다시 올려도 쓴 버전 번호는 다시 쓰지 않는다.
+
+내용을 고정하기 전의 엔진이 남긴 기록에는 대조할 값이 없다. 준비만 하고 적용하지 않은 Flow는 `stage it again under a new correlationId` 오류로 거절되므로 새 `correlationId`로 다시 준비한다. 이미 적용한 Flow는 새 응용 버전을 다음 Revision으로 승인하면 이어서 쓸 수 있다. 추론 설정을 바꾸거나 전에 쓴 응용 버전으로 돌아가려면 배포를 내리고 새 `correlationId`로 준비한다.
+
+준비 요청을 보내기 전에 바뀐 내용은 알 수 없다. Hugging Face 저장소나 이미지 태그가 같은 이름 아래에서 바뀌는 것도 대조하지 않는다.
+
+## 승인 기록이 손상됐을 때
+
+디스크가 가득 차거나 전원이 끊겨 기록이 줄 중간에서 끊기면, 엔진은 그 줄을 건너뛰고 줄 번호를 로그에 경고로 남긴다. 건너뛴 줄이 같은 Flow의 더 새로운 상태일 수 있으면 `stage_approved_deployment`와 `apply_approved_revision`은 `line N of the approval journal ... is damaged` 오류로 거절한다. 이미 적용한 Revision을 새 배포 ID로 다시 적용하지 않기 위해서다. 줄에서 Flow와 Revision을 읽을 수 있으면 그 Flow만, 읽을 수 없으면 그 뒤로 기록이 없는 모든 Flow가 거절된다. 끊긴 줄이 마지막으로 읽히는 기록과 같은 Revision이면 예약한 제출 ID가 남아 있으므로 같은 요청으로 이어서 진행한다.
+
+복구할 때는 엔진을 멈추고 `GET /aiapp/deployments`의 배포 기록과 노드에서 실행 중인 배포를 기록과 대조한다. 그 Flow의 더 새로운 배포가 없으면 해당 줄을 지우고 엔진을 다시 시작한다. 배포가 있으면 줄을 지우고, 그 배포를 `DELETE /aiapp/deployments/{id}`로 내린 뒤 새 `correlationId`로 준비부터 다시 진행한다.

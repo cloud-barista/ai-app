@@ -328,7 +328,7 @@ MCP 도구도 같은 리소스 단위로 다시 묶는다. 등급(read·review·
 | 도구 | 하는 일 |
 |------|---------|
 | `stage_approved_deployment`, `get_approved_deployment` | Revision 1 을 dry-run 으로 받아 파일만 준비한다 |
-| `apply_approved_revision`, `get_applied_revision` | 추론 서비스를 먼저, 그다음 응용을 적용한다. 다음 Revision(응용 버전, vLLM 인자)도 같은 경로다. `AIAPP_ENGINE_APPLY_ENABLED=true` 일 때만 열린다 |
+| `apply_approved_revision`, `get_applied_revision` | 추론 서비스를 먼저, 그다음 응용을 적용한다. 모델이나 응용의 내용이 승인 때와 다르면 거절한다([승인한 내용과 배포되는 내용](../api/approved-deployment.md#승인한-내용과-배포되는-내용)). 다음 Revision(응용 버전, vLLM 인자)도 같은 경로다. `AIAPP_ENGINE_APPLY_ENABLED=true` 일 때만 열린다 |
 | `get_inference_observation` | Revision 의 vLLM·DCGM 지표를 Prometheus(`AIAPP_OBSERVATION_PROMETHEUS_URL`)에서 읽는다 |
 
 - 엔진은 AI-App 의 `/aiapp/mcp/approval` 로 제출하고, 승인 기록은 엔진 아카이브의 `approved-deployments/` 에 남는다.
