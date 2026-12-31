@@ -133,6 +133,11 @@ admin `admin` / `default`, and whoever logs in can run playbooks on the nodes be
 before the first start anywhere else. The console links each playbook run to its Semaphore task on the host name the console
 was opened with, so no address has to be configured.
 
+AI-App runs without Semaphore: `docker compose up -d ai-app-server` leaves it out. When both are stopped, Semaphore stays up until
+AI-App has ended, so that running deployments can stop their tasks and delete their SSH keys there. `docker compose stop`, `down` and
+`restart` therefore take up to 2 minutes while deployments run, and stopping only Semaphore takes about 2 seconds longer while AI-App
+runs. Do not shorten that with `-t`, which can leave a key in Semaphore.
+
 ### 3. Deploy to real nodes
 
 1. Have CB-Tumblebug running with an infra whose nodes meet the [node requirements](#node-requirements).

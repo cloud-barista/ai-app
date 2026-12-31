@@ -114,6 +114,11 @@ compose 는 카탈로그 수집에 쓸 Docker Hub 계정을 두는 OpenBao 도 �
 `.env` 에 `AIAPP_SEMAPHORE_PASSWORD` 를 넣습니다. 콘솔은 playbook 실행마다 붙는 Semaphore 링크를 콘솔을 연 호스트 이름으로
 열기 때문에 주소를 따로 설정할 필요가 없습니다.
 
+AI-App 은 Semaphore 없이도 돕니다. `docker compose up -d ai-app-server` 로 띄우면 Semaphore 는 뜨지 않습니다. 둘을 같이 멈추면
+Semaphore 는 AI-App 이 끝날 때까지 떠 있습니다. 진행 중인 배포가 Semaphore 작업을 멈추고 등록해 둔 SSH 키를 지울 수 있게 하기
+위해서입니다. 그래서 배포가 진행 중이면 `docker compose stop`, `down`, `restart` 가 최대 2분 걸리고, AI-App 이 떠 있을 때 Semaphore 만
+멈추면 2초쯤 더 걸립니다. `-t` 로 시간을 줄이면 Semaphore 에 키가 남을 수 있습니다.
+
 ### 3. 실제 노드에 배포하기
 
 1. CB-Tumblebug 을 띄우고, [노드 요건](#노드-요건)을 갖춘 노드로 Infra 를 만들어 둡니다.

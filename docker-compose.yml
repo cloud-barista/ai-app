@@ -73,12 +73,6 @@ services:
       openbao:
         condition: service_started
         required: false
-      # So that Semaphore stops after AI-App, which stops its tasks and deletes
-      # the SSH keys it registered there on the way down. Not required: AI-App
-      # runs without Semaphore, or with one elsewhere.
-      semaphore:
-        condition: service_started
-        required: false
     ports:
       - "${AIAPP_SERVER_PORT:-8090}:8090"
     environment:
@@ -345,6 +339,13 @@ services:
   semaphore:
     image: semaphoreui/semaphore:v2.12.17
     container_name: aiapp-semaphore
+    # Told to stop, the script keeps the server up until AI-App has ended, so
+    # that running deployments can still stop their tasks and delete their SSH
+    # keys. AI-App has no depends_on for that order: it runs without Semaphore
+    # too, and would not start when Semaphore cannot. The grace period covers
+    # the wait of at most 105 seconds the script allows.
+    command: ["sh", "/usr/local/bin/semaphore-server.sh", "/usr/local/bin/server-wrapper"]
+    stop_grace_period: 2m
     restart: on-failure:5
     # Its config and data folders have to belong to the Semaphore user before
     # it starts.
@@ -367,6 +368,7 @@ services:
       SEMAPHORE_ADMIN_EMAIL: "admin@localhost"
     volumes:
       - ./deploy/ansible:/ansible:ro
+      - ./conf/semaphore-server.sh:/usr/local/bin/semaphore-server.sh:ro
       # Deployment files shared by the AI-App service and Semaphore.
       - ./container-volume/stage:/var/lib/aiapp/stage:ro
       # The generated config.json holds the key that encrypts stored keys, so
