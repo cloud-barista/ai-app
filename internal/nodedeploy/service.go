@@ -232,6 +232,9 @@ func (s *Service) create(ctx context.Context, req model.NodeDeploymentReq, appro
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkApprovedContent(ctx, &req, p); err != nil {
+		return nil, err
+	}
 	if err := s.checkTargets(ctx, req.Targets, req.PlacementReview); err != nil {
 		return nil, err
 	}
@@ -866,6 +869,9 @@ func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDe
 			return "", err
 		}
 		if err := stageApp(p.appDir, dir); err != nil {
+			return "", err
+		}
+		if err := checkStagedApp(dir, req, p.appPorts); err != nil {
 			return "", err
 		}
 		if err := writeStageFile(filepath.Join(dir, EnvFile), envFileContent(id, env), stageFilePerm); err != nil {

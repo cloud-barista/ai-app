@@ -275,6 +275,10 @@ func (f *fakeApp) registry() *tools.Registry {
 	registry.Add(f.tool("list_apps", tools.GradeRead, func(json.RawMessage) (any, error) {
 		return model.AppListResp{Apps: []model.App{webui}}, nil
 	}))
+	registry.Add(f.tool("list_runtimes", tools.GradeRead, func(json.RawMessage) (any, error) {
+		return model.RuntimeProfileListResp{Runtimes: []model.RuntimeProfile{
+			{ID: "vllm", Image: "vllm/vllm-openai:v0.32.0"}, {ID: "ollama", Image: "ollama/ollama:0.34.0"}}}, nil
+	}))
 	// The engine never calls this one, so its card must not list it.
 	registry.Add(f.tool("list_node_deployments", tools.GradeRead, func(json.RawMessage) (any, error) {
 		return model.NodeDeploymentListResp{}, nil
@@ -826,8 +830,8 @@ func TestCardSaysNoLLM(t *testing.T) {
 		card.ServesFramework != "AI-App" || !card.DryRun {
 		t.Errorf("card identity = %+v", card)
 	}
-	// The fake AI-App publishes 9 tools; the engine calls 8 of them.
-	if !card.MCP.AppServer.Connected || card.MCP.AppServer.ToolCount != 9 || len(card.Tools.Uses) != 8 {
+	// The fake AI-App publishes 10 tools; the engine calls 9 of them.
+	if !card.MCP.AppServer.Connected || card.MCP.AppServer.ToolCount != 10 || len(card.Tools.Uses) != 9 {
 		t.Errorf("card mcp = %+v, uses %d", card.MCP, len(card.Tools.Uses))
 	}
 	for i, tool := range card.Tools.Uses {
@@ -908,6 +912,9 @@ func TestAppToolsUsedCoversEveryCall(t *testing.T) {
 	execute(t, e, WorkflowStatus, StatusInput{DeploymentID: "old"})
 	if _, err := NewRegistry(e).Call(context.Background(), "ns-test", ToolApplications, json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("lookup: %v", err)
+	}
+	if _, err := e.snapshot(context.Background(), "ns-test", new(modelRequest("vm1"))); err != nil {
+		t.Fatalf("content of an approval: %v", err)
 	}
 
 	called := map[string]bool{}

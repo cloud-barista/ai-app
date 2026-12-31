@@ -9,8 +9,8 @@ import (
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
 )
 
-// Names of the AI-App tools the engine calls. Every call the workflows and the
-// catalog lookup make names one of these, so appToolsUsed is the whole set.
+// Names of the AI-App tools the engine calls. Every call the workflows, the
+// catalog lookup and the approvals make names one of these, so appToolsUsed is the whole set.
 const (
 	toolGetModel          = "get_model"
 	toolGetApp            = "get_app"
@@ -20,6 +20,7 @@ const (
 	toolControlNode       = "control_node"
 	toolListModels        = "list_models"
 	toolListApps          = "list_apps"
+	toolListRuntimes      = "list_runtimes"
 )
 
 // appToolsUsed lists the AI-App tools the engine calls, in name order. The
@@ -33,6 +34,7 @@ var appToolsUsed = []string{
 	toolGetModel,
 	toolListApps,
 	toolListModels,
+	toolListRuntimes,
 }
 
 // controlActions are the lifecycle actions control_node accepts.

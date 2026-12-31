@@ -109,7 +109,12 @@ func TestApprovedInferenceRequiresCompatibleGPU(t *testing.T) {
 			req.RequireDryRun = tc.dryRun && tc.approval
 			create := fixture.svc.Create
 			if !tc.dryRun {
-				req.Submission = &model.NodeDeploymentSubmission{ID: "3f9b2c4e-8a51-4d27-9e0c-5b1f6a7d2e48"}
+				p, err := fixture.svc.resolve(context.Background(), &req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Submission = &model.NodeDeploymentSubmission{ID: "3f9b2c4e-8a51-4d27-9e0c-5b1f6a7d2e48",
+					Content: model.ApprovedInferenceContent(p.model, p.artifact, p.runtime)}
 				create = fixture.svc.CreateApproved
 			}
 			deployment, err := create(context.Background(), req)
