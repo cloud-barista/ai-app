@@ -58,3 +58,66 @@ test('the monitor lists each node and work key once', () => {
   assert.deepEqual(rows.map((x) => [x.d.id, x.n.target.nodeId, x.wk.key]),
     [['app', 'vm1', 'app-web'], ['new', 'vm1', 'ms-vllm']]);
 });
+
+/* refresh runs the automatic refresh of a deployment against answers, one per
+   reading, with timers run by hand. It returns what the panel went through. */
+async function refresh(answers, readings) {
+  const seen = { scrolls: 0, reads: 0, lists: 0, draws: 0, note: '', timer: null };
+  const elements = {};
+  const $ = (id) => elements[id] ??= {
+    style: {}, innerHTML: '', textContent: '', scrollIntoView() { seen.scrolls++; }
+  };
+  Object.defineProperty($('dp-detail'), 'innerHTML', { set() { seen.draws++; } });
+  const answer = (a) => typeof a === 'number' ? { ok: false, status: a, data: null, raw: '' }
+    : { ok: true, status: 200, data: a, raw: JSON.stringify(a) };
+  const { renderDeploymentDetail } = pick(
+    ['DP_BUSY', 'DP_POLL_MS', 'DP_POLL_MAX', 'DP_POLL_NOTE', 'DP_POLL_FAILS', 'renderDeploymentDetail', 'pollDeployment'], {
+      $, DP_CURRENT: '', DP_POLL: null, esc: String, wire() {}, whatOf: () => '', depBadge: String, fmtTime: String,
+      renderNodeResult: () => '', loadDeployments() { seen.lists++; },
+      api: async () => { seen.reads++; return answer(answers[Math.min(seen.reads, answers.length) - 1]); },
+      setTimeout: (fn) => { seen.timer = fn; return 1; }, clearTimeout: () => { seen.timer = null; }
+    });
+  const open = () => { const d = { id: 'd1', status: 'deploying' }; renderDeploymentDetail(d, answer(d)); };
+  const run = async (n) => {
+    for (let i = 0; i < n && seen.timer; i++) { const fn = seen.timer; seen.timer = null; await fn(); }
+    seen.note = $('dp-poll').textContent;
+  };
+  open();
+  await run(readings);
+  return { seen, open, run };
+}
+
+/* Every reading differs, as the record of a deployment that makes progress. */
+const progress = (n) => Array.from({ length: n }, (_, i) => ({ id: 'd1', status: 'deploying', step: i }));
+
+test('the refresh stops after ten minutes and starts again when opened by hand', async () => {
+  const { seen, open, run } = await refresh(progress(1000), 500);
+  assert.equal(seen.reads, 200);
+  assert.match(seen.note, /멈췄습니다/);
+  open();
+  await run(500);
+  assert.equal(seen.reads, 400);
+});
+
+test('the refresh leaves an unchanged record on the page alone', async () => {
+  const { seen } = await refresh([{ id: 'd1', status: 'deploying' }], 10);
+  assert.equal(seen.reads, 10);
+  assert.equal(seen.draws, 1);
+});
+
+test('the refresh goes on after a passing failure', async () => {
+  const [a, b] = progress(2);
+  const { seen } = await refresh([a, 502, 0, 429, 503, b, 500, 500, 500, 500, { id: 'd1', status: 'running' }], 50);
+  assert.equal(seen.reads, 11);
+  assert.equal(seen.lists, 1);
+  assert.equal(seen.note, '');
+});
+
+test('the refresh gives up after five failures in a row, and at once on one that stays', async () => {
+  const down = await refresh([502], 50);
+  assert.equal(down.seen.reads, 5);
+  assert.match(down.seen.note, /HTTP 502/);
+  const gone = await refresh([404], 50);
+  assert.equal(gone.seen.reads, 1);
+  assert.match(gone.seen.note, /HTTP 404/);
+});

@@ -1971,6 +1971,7 @@ async function showDeployment(id) {
     $('dp-detail-panel').style.display = '';
     $('dp-detail-id').textContent = id;
     $('dp-detail').innerHTML = failNote(r);
+    $('dp-poll').textContent = '';
     wire($('dp-detail-wire'), r);
     return;
   }
@@ -1983,7 +1984,9 @@ function openDeployment(id) {
   showDeployment(id);
 }
 
-function renderDeploymentDetail(d, r) {
+/* renderDeploymentDetail draws d as read by r. poll is given when the
+   automatic refresh read it, and not when it was opened by hand. */
+function renderDeploymentDetail(d, r, poll) {
   const changed = DP_CURRENT !== d.id;
   DP_CURRENT = d.id;
   $('dp-detail-panel').style.display = '';
@@ -2009,7 +2012,7 @@ function renderDeploymentDetail(d, r) {
       ? ' 만든 compose 는 노드마다 아래에 있습니다.' : ''}</div>` : ''}
     ${nodes.map((n) => renderNodeResult(n, d)).join('')}`;
   $('dp-detail-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  pollDeployment(d);
+  pollDeployment(d, r, poll);
 }
 
 /* openedPortsCell lists, per security group, the ports open after the
@@ -2092,26 +2095,48 @@ function renderNodeResult(n, d) {
 }
 
 /* A deployment that is still pending, deploying or removing is read again every
-   few seconds while it is the one open, for at most ten minutes. */
+   few seconds while it is the one open, for at most ten minutes after it was
+   opened by hand. */
 const DP_BUSY = ['pending', 'deploying', 'removing'];
+const DP_POLL_MS = 3000;
+const DP_POLL_MAX = 200;
+const DP_POLL_NOTE = '진행 중이라 3초마다 다시 읽습니다.';
+/* How many readings in a row may fail before the refresh gives up. */
+const DP_POLL_FAILS = 5;
 
-function pollDeployment(d) {
+/* pollDeployment schedules the next reading of d. poll is the refresh that read
+   it, which goes on with the readings it has left; without one a new refresh
+   starts. */
+function pollDeployment(d, r, poll) {
   if (DP_POLL) { clearTimeout(DP_POLL.timer); DP_POLL = null; }
   $('dp-poll').textContent = '';
   if (!DP_BUSY.includes(d.status)) return;
-  const state = { id: d.id, left: 200, timer: null };
+  const state = poll || { id: d.id, left: DP_POLL_MAX, fails: 0, timer: null };
+  state.raw = r.raw;
   DP_POLL = state;
+  const next = (note) => {
+    $('dp-poll').textContent = note;
+    state.timer = setTimeout(tick, DP_POLL_MS);
+  };
   const tick = async () => {
     if (DP_POLL !== state || DP_CURRENT !== state.id) return;
     if (--state.left < 0) { $('dp-poll').textContent = '자동 새로고침을 멈췄습니다. 목록에서 다시 여세요.'; return; }
     const r = await api('GET', '/deployments/' + encodeURIComponent(state.id));
     if (DP_POLL !== state || DP_CURRENT !== state.id) return;
-    if (!r.ok) { $('dp-poll').textContent = '자동 새로고침 실패 · HTTP ' + r.status; return; }
-    renderDeploymentDetail(r.data || {}, r);
+    if (!r.ok) {
+      const why = r.status ? 'HTTP ' + r.status : '서버에 닿지 못함';
+      const passing = !r.status || r.status === 429 || r.status >= 500;
+      if (passing && ++state.fails < DP_POLL_FAILS) next(`새로고침 실패 (${why}). 다시 읽습니다 (${state.fails}/${DP_POLL_FAILS}).`);
+      else $('dp-poll').textContent = `자동 새로고침 실패 · ${why}. 목록에서 다시 여세요.`;
+      return;
+    }
+    state.fails = 0;
+    /* Drawing the same record again would close what is open in the panel. */
+    if (r.raw === state.raw) { next(DP_POLL_NOTE); return; }
+    renderDeploymentDetail(r.data || {}, r, state);
     if (r.data && !DP_BUSY.includes(r.data.status)) loadDeployments();
   };
-  $('dp-poll').textContent = '진행 중이라 3초마다 다시 읽습니다.';
-  state.timer = setTimeout(tick, 3000);
+  next(DP_POLL_NOTE);
 }
 
 async function showDeploymentLogs() {
