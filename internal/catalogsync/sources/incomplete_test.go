@@ -85,13 +85,13 @@ func hub(w http.ResponseWriter, r *http.Request) {
 	authed := r.Header.Get("Authorization") != ""
 	switch {
 	case r.URL.Path == "/v2/auth/token":
-		fmt.Fprint(w, `{"access_token":"bearer"}`)
+		_, _ = fmt.Fprint(w, `{"access_token":"bearer"}`)
 	case strings.HasSuffix(r.URL.Path, "/tags"):
-		fmt.Fprint(w, `{"results":[{"name":"1B-Q4_K_M","full_size":1073741824}]}`)
+		_, _ = fmt.Fprint(w, `{"results":[{"name":"1B-Q4_K_M","full_size":1073741824}]}`)
 	case r.URL.Query().Get("page") == "1":
-		fmt.Fprint(w, `{"next":"x","results":[{"name":"a"},{"name":"b"}]}`)
+		_, _ = fmt.Fprint(w, `{"next":"x","results":[{"name":"a"},{"name":"b"}]}`)
 	case authed:
-		fmt.Fprint(w, `{"next":"","results":[{"name":"c"}]}`)
+		_, _ = fmt.Fprint(w, `{"next":"","results":[{"name":"c"}]}`)
 	default:
 		http.Error(w, "pagination offset too large for anonymous requests", http.StatusForbidden)
 	}
@@ -147,7 +147,7 @@ func TestOllamaFailuresStaleNothingTheyHid(t *testing.T) {
 	page := ""
 	fs := newFaultyServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if page != "" && r.URL.Path == "/library" {
-			fmt.Fprint(w, page)
+			_, _ = fmt.Fprint(w, page)
 			return
 		}
 		file, _ := route(r)
@@ -189,10 +189,10 @@ func TestHuggingFaceKeepsAKnownSizeWhenItsFileListFails(t *testing.T) {
 	size := "1073741824"
 	fs := newFaultyServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/models" {
-			fmt.Fprint(w, `[{"id":"acme/sized","safetensors":{"parameters":{"BF16":5},"total":5}}]`)
+			_, _ = fmt.Fprint(w, `[{"id":"acme/sized","safetensors":{"parameters":{"BF16":5},"total":5}}]`)
 			return
 		}
-		fmt.Fprintf(w, `{"siblings":[{"rfilename":"model.safetensors","size":%s}]}`, size)
+		_, _ = fmt.Fprintf(w, `{"siblings":[{"rfilename":"model.safetensors","size":%s}]}`, size)
 	})
 	store, _, _ := modelcat.Open("")
 	src := &HuggingFace{BaseURL: fs.URL}

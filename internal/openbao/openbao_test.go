@@ -574,7 +574,7 @@ func TestCallersDoNotQueueBehindAnOpenBaoThatHangs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	c := New("http://"+l.Addr().String(), &memKeys{})
 	const timeout = time.Second
 	c.http.Timeout = timeout

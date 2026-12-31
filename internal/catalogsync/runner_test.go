@@ -496,7 +496,7 @@ func TestDefaultClientGivesUpOnAStalledBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if _, err := io.ReadAll(resp.Body); err == nil {
 		t.Error("reading a stalled body = nil error, want the timeout of the client")
 	}
