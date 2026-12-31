@@ -328,6 +328,28 @@ func runningApp(id string, created time.Time, nodes ...string) model.NodeDeploym
 	return d
 }
 
+func TestTheAnswerIsTheAcceptedStateAlsoWhenTheWorkAlreadyEnded(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	f.svc.spawn = func(work func()) { work() }
+
+	created, err := f.svc.Create(ctx, appReq("vm1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := f.svc.Get(ctx, created.ID); created.Status != model.NodeDeployPending || d.Status != model.NodeDeployRunning {
+		t.Errorf("Create answered %s with the record %s, want pending and running", created.Status, d.Status)
+	}
+	removing, err := f.svc.Remove(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := f.svc.Get(ctx, created.ID); removing.Status != model.NodeDeployRemoving ||
+		removing.Nodes[0].Status != model.NodeDeployRemoving || d.Status != model.NodeDeployRemoved {
+		t.Errorf("Remove answered %s/%s with the record %s, want removing and removed", removing.Status, removing.Nodes[0].Status, d.Status)
+	}
+}
+
 func TestRemoveInADryRunServiceSendsNothingAndKeepsTheStatus(t *testing.T) {
 	f := newFixture(t, true)
 	storeRecord(t, f, runningApp("real", time.Now().UTC(), "vm1"))

@@ -160,6 +160,8 @@ type Service struct {
 	// nodeTimeout and listTimeout are endpointNodeTimeout and
 	// endpointListTimeout; tests shorten them.
 	nodeTimeout, listTimeout time.Duration
+	// spawn starts the work a request was accepted for; tests run it at once.
+	spawn func(work func())
 }
 
 // NewService builds a Service. archive may be nil.
@@ -176,6 +178,7 @@ func NewService(tb Tumblebug, runner Runner, models *modelcat.Store, apps *appst
 		tb: tb, runner: runner, models: models, apps: apps, store: store, archive: archiveStore,
 		opts: opts, ctx: ctx, cancel: cancel,
 		nodeTimeout: endpointNodeTimeout, listTimeout: endpointListTimeout,
+		spawn: func(work func()) { go work() },
 	}
 	if err := closeStageRoot(opts.StageRoot); err != nil {
 		log.Warn().Err(err).Str("dir", opts.StageRoot).
@@ -297,12 +300,14 @@ func (s *Service) create(ctx context.Context, req model.NodeDeploymentReq, appro
 		return s.Get(ctx, id)
 	}
 
+	// Read before the work starts, which may end before this returns.
+	accepted, err := s.Get(ctx, id)
 	s.wg.Add(1)
-	go func() {
+	s.spawn(func() {
 		defer s.wg.Done()
 		s.execute(s.ctx, id, p)
-	}()
-	return s.Get(ctx, id)
+	})
+	return accepted, err
 }
 
 func (s *Service) existingSubmission(req model.NodeDeploymentReq) (*model.NodeDeployment, error) {

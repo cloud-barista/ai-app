@@ -158,12 +158,14 @@ func (s *Service) Remove(ctx context.Context, id string) (*model.NodeDeployment,
 		return s.Get(ctx, id)
 	}
 
+	// Read before the work starts, which may end before this returns.
+	accepted, err := s.Get(ctx, id)
 	s.wg.Add(1)
-	go func() {
+	s.spawn(func() {
 		defer s.wg.Done()
 		s.executeRemoval(s.ctx, id, actions, place, now)
-	}()
-	return s.Get(ctx, id)
+	})
+	return accepted, err
 }
 
 // removalOf decides what taking node idx of d down needs, and the note of a
