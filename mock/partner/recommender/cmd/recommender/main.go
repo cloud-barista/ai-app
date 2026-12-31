@@ -20,6 +20,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/ish-hcc/ai-agent-proto/internal/browserguard"
 	"github.com/ish-hcc/ai-agent-proto/internal/config"
 	"github.com/ish-hcc/ai-agent-proto/internal/tumblebug"
 	"github.com/ish-hcc/ai-agent-proto/mock/partner/recommender"
@@ -38,7 +39,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Only the CB-Tumblebug settings are used; the rest of the AI-App
+	// Only the CB-Tumblebug settings and the allowed hosts are used; the rest of the AI-App
 	// configuration is loaded for its defaults and validation.
 	cfg, err := config.Load()
 	if err != nil {
@@ -53,11 +54,15 @@ func main() {
 	}
 	token := os.Getenv(tokenEnv)
 
+	guard := browserguard.New(browserguard.Options{
+		Token: token, TokenEnv: tokenEnv, AllowedHosts: cfg.Server.AllowedHosts,
+	})
 	rec := recommender.New(tumblebug.NewClient(cfg.Tumblebug), cfg.Tumblebug)
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
-		Handler:           recommender.NewHandler(rec, token),
+		Handler:           guard.Handler(recommender.NewHandler(rec, token)),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	log.Info().Int("port", port).Str("tumblebugUrl", cfg.Tumblebug.BaseURL).

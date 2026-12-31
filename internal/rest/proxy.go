@@ -28,8 +28,8 @@ const partnerRecPrefix = BasePath + "/partner/rec"
 // newEngineProxy forwards engine routes to the automation engine with their
 // path unchanged.
 //
-// Headers pass through unchanged, Authorization included, so the engine applies
-// the same credentials the caller sent here.
+// Headers but Origin pass through unchanged, Authorization included, so the
+// engine applies the same credentials the caller sent here.
 func newEngineProxy(engineURL string) http.Handler {
 	return newForwardProxy("Automation engine", engineURL, samePath)
 }
@@ -41,8 +41,8 @@ func newPartnerNLProxy(agentURL string) http.Handler {
 }
 
 // newPartnerRecProxy forwards /aiapp/partner/rec/<path> to <path> of the
-// partner recommendation API. Headers pass through unchanged, as on the other
-// proxies, so the API sees the bearer token the caller sent here.
+// partner recommendation API. Headers but Origin pass through unchanged, as on
+// the other proxies, so the API sees the bearer token the caller sent here.
 func newPartnerRecProxy(apiURL string) http.Handler {
 	return newForwardProxy("Partner recommendation API", apiURL, stripPartnerRecPrefix)
 }
@@ -74,6 +74,10 @@ func newForwardProxy(name, serviceURL string, mapPath func(string) string) http.
 			r.Out.URL.Path = mapPath(r.In.URL.Path)
 			r.Out.URL.RawPath = ""
 			r.SetXForwarded()
+			// This service has checked the Origin against the Host the caller
+			// used (see GuardBrowser). The Host is another one from here on,
+			// so the service behind could only take it for cross-origin.
+			r.Out.Header.Del("Origin")
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Warn().Err(err).Str("url", serviceURL).Str("path", r.URL.Path).

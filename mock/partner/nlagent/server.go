@@ -38,8 +38,9 @@ type Handler struct {
 }
 
 // NewHandler builds the mock routes on svc and agentCard, requiring token as a
-// bearer token on every route but readiness. An empty token turns the check off.
-func NewHandler(svc *agent.Service, agentCard *card.Card, token string) (*Handler, *echo.Echo) {
+// bearer token on every route but readiness. An empty token turns the check off,
+// and only a Host no other site can have, or one in allowedHosts, is answered.
+func NewHandler(svc *agent.Service, agentCard *card.Card, token string, allowedHosts []string) (*Handler, *echo.Echo) {
 	h := &Handler{agent: svc, card: agentCard}
 
 	e := echo.New()
@@ -47,7 +48,9 @@ func NewHandler(svc *agent.Service, agentCard *card.Card, token string) (*Handle
 	e.HidePort = true
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
+	e.Use(rest.GuardBrowser(token, allowedHosts, ReadyPath))
 	e.Use(rest.RequireBearer(token, ReadyPath))
+	e.Use(rest.LimitBody)
 
 	g := e.Group(Prefix)
 	g.GET("/readyz", h.getReadyz)

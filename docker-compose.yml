@@ -107,6 +107,8 @@ services:
       # same token because forwarded routes carry the caller's Authorization
       # header unchanged.
       AIAPP_AUTH_TOKEN: "${AIAPP_AUTH_TOKEN:-}"
+      # DNS names this is opened with while authentication is off.
+      AIAPP_ALLOWED_HOSTS: "${AIAPP_ALLOWED_HOSTS:-}"
       AIAPP_ENGINE_APPROVAL_TOKEN: "${AIAPP_ENGINE_APPROVAL_TOKEN:-}"
       AIAPP_ARCHIVE_DIR: "/app/data/archive"
 
@@ -214,6 +216,7 @@ services:
       # The same token as the AI-App service, both to accept and to send.
       AIAPP_AUTH_TOKEN: "${AIAPP_AUTH_TOKEN:-}"
       AIAPP_APP_TOKEN: "${AIAPP_AUTH_TOKEN:-}"
+      AIAPP_ALLOWED_HOSTS: "${AIAPP_ALLOWED_HOSTS:-}"
       AIAPP_ENGINE_APPROVAL_TOKEN: "${AIAPP_ENGINE_APPROVAL_TOKEN:-}"
       AIAPP_ENGINE_APPLY_ENABLED: "${AIAPP_ENGINE_APPLY_ENABLED:-false}"
       AIAPP_OBSERVATION_PROMETHEUS_URL: "${AIAPP_OBSERVATION_PROMETHEUS_URL:-}"
@@ -272,6 +275,7 @@ services:
       # The same token as the other services, both to accept and to send.
       AIAPP_AUTH_TOKEN: "${AIAPP_AUTH_TOKEN:-}"
       AIAPP_MOCK_NL_ENGINE_TOKEN: "${AIAPP_AUTH_TOKEN:-}"
+      AIAPP_ALLOWED_HOSTS: "${AIAPP_ALLOWED_HOSTS:-}"
 
       AIAPP_LLM_BASE_URL: "${AIAPP_LLM_BASE_URL:-https://api.anthropic.com}"
       AIAPP_LLM_API_KEY: "${AIAPP_LLM_API_KEY:-}"
@@ -313,6 +317,7 @@ services:
       # Required of callers when set. Calls forwarded by the AI-App service
       # carry the caller's AIAPP_AUTH_TOKEN, so it defaults to that.
       AIAPP_MOCK_RECOMMENDER_TOKEN: "${AIAPP_MOCK_RECOMMENDER_TOKEN:-${AIAPP_AUTH_TOKEN:-}}"
+      AIAPP_ALLOWED_HOSTS: "${AIAPP_ALLOWED_HOSTS:-}"
 
       AIAPP_TUMBLEBUG_BASE_URL: "${AIAPP_TUMBLEBUG_BASE_URL:-http://host.docker.internal:1323/tumblebug}"
       AIAPP_TUMBLEBUG_USERNAME: "${AIAPP_TUMBLEBUG_USERNAME:-default}"

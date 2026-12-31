@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -31,6 +32,15 @@ const BasePath = "/aiapp"
 
 const approvedDeploymentPath = "/engine/automation/mcp"
 const approvedSubmissionPath = "/mcp/approval"
+
+const (
+	// readHeaderTimeout bounds how long a connection may take to send the
+	// headers of a request.
+	readHeaderTimeout = 10 * time.Second
+	// idleTimeout closes a connection kept open between requests. It is longer
+	// than the 90 seconds a Go client keeps one, so the client closes first.
+	idleTimeout = 2 * time.Minute
+)
 
 // Server owns the Echo instance and its lifecycle.
 type Server struct {
@@ -102,7 +112,7 @@ func NewAppServer(cfg *config.Config, deps AppDependencies) *Server {
 			open = append(open, BasePath+approvedSubmissionPath)
 		}
 	}
-	e := newEcho(cfg.Auth.Token, open...)
+	e := newEcho(cfg, open...)
 	g := e.Group(BasePath)
 	g.GET("/readyz", RestGetReadyz)
 	g.GET("/status", handler.RestGetStatus)
@@ -217,7 +227,7 @@ func NewEngineServer(cfg *config.Config, deps EngineDependencies) *Server {
 	if approvedEnabled {
 		open = append(open, BasePath+approvedDeploymentPath)
 	}
-	e := newEcho(cfg.Auth.Token, open...)
+	e := newEcho(cfg, open...)
 	g := e.Group(BasePath)
 	g.GET("/readyz", RestGetReadyz)
 	g.GET("/engine/readyz", RestGetReadyz)
@@ -238,15 +248,22 @@ func NewEngineServer(cfg *config.Config, deps EngineDependencies) *Server {
 	return &Server{echo: e, port: cfg.Engine.Port}
 }
 
-// newEcho builds an Echo instance that requires token on every route but the
-// open ones; see RequireBearer.
-func newEcho(token string, extraOpen ...string) *echo.Echo {
+// newEcho builds an Echo instance that refuses requests other sites make
+// through a browser, see GuardBrowser, requires the configured token on every
+// route but the open ones, see RequireBearer, and bounds request bodies, see
+// LimitBody. It has no read or write timeout: an upload, an MCP stream and a
+// workflow that waits for its deployment all take as long as they take.
+func newEcho(cfg *config.Config, extraOpen ...string) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
+	e.Server.ReadHeaderTimeout = readHeaderTimeout
+	e.Server.IdleTimeout = idleTimeout
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
-	e.Use(RequireBearer(token, extraOpen...))
+	e.Use(GuardBrowser(cfg.Auth.Token, cfg.Server.AllowedHosts, enginePrefix+"/readyz", partnerNLPrefix+"/readyz"))
+	e.Use(RequireBearer(cfg.Auth.Token, extraOpen...))
+	e.Use(LimitBody)
 	return e
 }
 

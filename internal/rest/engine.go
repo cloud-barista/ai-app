@@ -36,6 +36,8 @@ const workflowBodyLimit = 64 << 10
 // @Success 200 {object} engine.Run "Run finished; see its status"
 // @Failure 400 {object} model.SimpleMsg "Malformed or incomplete input"
 // @Failure 404 {object} model.SimpleMsg "Unknown workflow"
+// @Failure 413 {object} model.SimpleMsg "The body is over 64 KiB"
+// @Failure 415 {object} model.SimpleMsg "A body whose Content-Type is not application/json"
 // @Failure 502 {object} model.SimpleMsg "Automation engine is not reachable from the AI-App service"
 // @Failure 503 {object} model.SimpleMsg "AI-App tool server is not reachable"
 // @Security BearerAuth
@@ -48,9 +50,15 @@ func (h *Handler) RestPostEngineWorkflow(c echo.Context) error {
 		nsID = mcpserver.DefaultNamespace
 	}
 
-	body, err := io.ReadAll(io.LimitReader(c.Request().Body, workflowBodyLimit))
+	body, err := io.ReadAll(io.LimitReader(c.Request().Body, workflowBodyLimit+1))
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, model.SimpleMsg{Message: malformedBody})
+	}
+	if len(body) > workflowBodyLimit {
+		return bodyTooLarge(c, workflowBodyLimit)
+	}
+	if len(body) > 0 && !isJSON(c.Request()) {
+		return c.JSON(http.StatusUnsupportedMediaType, model.SimpleMsg{Message: "Content-Type must be application/json"})
 	}
 
 	run, err := h.engine.Execute(ctx, nsID, workflow, body)

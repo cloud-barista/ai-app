@@ -381,3 +381,30 @@ func TestOpenBaoDefaultsAndOverrides(t *testing.T) {
 		t.Errorf("OpenBao address %q, key folder %q", cfg.OpenBao.Addr, cfg.OpenBao.KeyDir)
 	}
 }
+
+func TestAllowedHosts(t *testing.T) {
+	t.Setenv("AIAPP_ALLOWED_HOSTS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Server.AllowedHosts) != 0 {
+		t.Errorf("allowed hosts = %q, want none by default", cfg.Server.AllowedHosts)
+	}
+
+	t.Setenv("AIAPP_ALLOWED_HOSTS", " AIApp.example.com, ,203.0.113.7")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.AllowedHosts, "|"); got != "aiapp.example.com|203.0.113.7" {
+		t.Errorf("allowed hosts = %q", got)
+	}
+
+	for _, bad := range []string{"https://aiapp.example.com", "aiapp.example.com:8090", "aiapp.example.com/aiapp", "*.example.com", "*"} {
+		t.Setenv("AIAPP_ALLOWED_HOSTS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AIAPP_ALLOWED_HOSTS") {
+			t.Errorf("AIAPP_ALLOWED_HOSTS=%s: Load error = %v, want one naming the variable", bad, err)
+		}
+	}
+}

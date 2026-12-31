@@ -757,7 +757,7 @@
   </div>
 
   <div class="panel">
-    <h3>노드별 작업 <span class="hint">같은 노드의 같은 작업 키는 나중 배포가 앞 배포를 바꿉니다</span></h3>
+    <h3>노드별 작업 <span class="hint">같은 노드의 같은 작업 키는 나중 배포가 앞 배포를 바꿉니다. dry-run 과 서비스를 띄우기 전에 실패한 배포는 빼고 봅니다</span></h3>
     <div id="mo-nodes"></div>
     <div class="note info" style="margin-top:14px">
       작업 키는 추론 서비스면 <code>ms-&lt;runtimeId&gt;</code>, 응용이면 <code>app-&lt;name&gt;</code> 이고,
@@ -1971,6 +1971,7 @@ async function showDeployment(id) {
     $('dp-detail-panel').style.display = '';
     $('dp-detail-id').textContent = id;
     $('dp-detail').innerHTML = failNote(r);
+    $('dp-poll').textContent = '';
     wire($('dp-detail-wire'), r);
     return;
   }
@@ -1983,7 +1984,9 @@ function openDeployment(id) {
   showDeployment(id);
 }
 
-function renderDeploymentDetail(d, r) {
+/* renderDeploymentDetail draws d as read by r. poll is given when the
+   automatic refresh read it, and not when it was opened by hand. */
+function renderDeploymentDetail(d, r, poll) {
   const changed = DP_CURRENT !== d.id;
   DP_CURRENT = d.id;
   $('dp-detail-panel').style.display = '';
@@ -2008,8 +2011,8 @@ function renderDeploymentDetail(d, r) {
       노드 조회와 파일 배치까지만 했고 Semaphore 에는 아무것도 등록하지 않았습니다.${d.type === 'inference'
       ? ' 만든 compose 는 노드마다 아래에 있습니다.' : ''}</div>` : ''}
     ${nodes.map((n) => renderNodeResult(n, d)).join('')}`;
-  $('dp-detail-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  pollDeployment(d);
+  if (!poll) $('dp-detail-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  pollDeployment(d, r, poll);
 }
 
 /* openedPortsCell lists, per security group, the ports open after the
@@ -2092,26 +2095,48 @@ function renderNodeResult(n, d) {
 }
 
 /* A deployment that is still pending, deploying or removing is read again every
-   few seconds while it is the one open, for at most ten minutes. */
+   few seconds while it is the one open, for at most ten minutes after it was
+   opened by hand. */
 const DP_BUSY = ['pending', 'deploying', 'removing'];
+const DP_POLL_MS = 3000;
+const DP_POLL_MAX = 200;
+const DP_POLL_NOTE = '진행 중이라 3초마다 다시 읽습니다.';
+/* How many readings in a row may fail before the refresh gives up. */
+const DP_POLL_FAILS = 5;
 
-function pollDeployment(d) {
+/* pollDeployment schedules the next reading of d. poll is the refresh that read
+   it, which goes on with the readings it has left; without one a new refresh
+   starts. */
+function pollDeployment(d, r, poll) {
   if (DP_POLL) { clearTimeout(DP_POLL.timer); DP_POLL = null; }
   $('dp-poll').textContent = '';
   if (!DP_BUSY.includes(d.status)) return;
-  const state = { id: d.id, left: 200, timer: null };
+  const state = poll || { id: d.id, left: DP_POLL_MAX, fails: 0, timer: null };
+  state.raw = r.raw;
   DP_POLL = state;
+  const next = (note) => {
+    $('dp-poll').textContent = note;
+    state.timer = setTimeout(tick, DP_POLL_MS);
+  };
   const tick = async () => {
     if (DP_POLL !== state || DP_CURRENT !== state.id) return;
     if (--state.left < 0) { $('dp-poll').textContent = '자동 새로고침을 멈췄습니다. 목록에서 다시 여세요.'; return; }
     const r = await api('GET', '/deployments/' + encodeURIComponent(state.id));
     if (DP_POLL !== state || DP_CURRENT !== state.id) return;
-    if (!r.ok) { $('dp-poll').textContent = '자동 새로고침 실패 · HTTP ' + r.status; return; }
-    renderDeploymentDetail(r.data || {}, r);
+    if (!r.ok) {
+      const why = r.status ? 'HTTP ' + r.status : '서버에 닿지 못함';
+      const passing = !r.status || r.status === 429 || r.status >= 500;
+      if (passing && ++state.fails < DP_POLL_FAILS) next(`새로고침 실패 (${why}). 다시 읽습니다 (${state.fails}/${DP_POLL_FAILS}).`);
+      else $('dp-poll').textContent = `자동 새로고침 실패 · ${why}. 목록에서 다시 여세요.`;
+      return;
+    }
+    state.fails = 0;
+    /* Drawing the same record again would close what is open in the panel. */
+    if (r.raw === state.raw) { next(DP_POLL_NOTE); return; }
+    renderDeploymentDetail(r.data || {}, r, state);
     if (r.data && !DP_BUSY.includes(r.data.status)) loadDeployments();
   };
-  $('dp-poll').textContent = '진행 중이라 3초마다 다시 읽습니다.';
-  state.timer = setTimeout(tick, 3000);
+  next(DP_POLL_NOTE);
 }
 
 async function showDeploymentLogs() {
@@ -2388,6 +2413,32 @@ function workKeyOf(n, d) {
   return { key: '-', derived: true };
 }
 
+/* decidesWorkKey reports whether node result n of deployment d decides what is
+   on its node under its work key, by the rule GET /endpoints takes: it is
+   pending or deploying there, or it started its service there, whether or not
+   it was taken down since. A dry run and a deployment that failed before that
+   left the service of the earlier deployment running. */
+function decidesWorkKey(n, d) {
+  if (d.dryRun || n.status === 'dry-run') return false;
+  if (n.status === 'pending' || n.status === 'deploying') return true;
+  return (n.steps || []).some((s) => s.playbook === 'compose-up.yml' || s.playbook === 'copy-and-run.yml');
+}
+
+/* currentWork gives, for every node and work key, the latest deployment that
+   decides it. The listing is newest first, so that is the first one seen. */
+function currentWork(deployments) {
+  const seen = new Map();
+  for (const d of deployments) {
+    for (const n of d.nodes || []) {
+      if (!decidesWorkKey(n, d)) continue;
+      const wk = workKeyOf(n, d);
+      const k = targetKey(n.target || {}) + '|' + wk.key;
+      if (!seen.has(k)) seen.set(k, { d, n, wk });
+    }
+  }
+  return [...seen.values()];
+}
+
 async function loadMonitor() {
   const r = await apiAll('/deployments', 'deployments');
   wire($('mo-wire'), r);
@@ -2401,17 +2452,7 @@ async function loadMonitor() {
   $('mo-stats').innerHTML = `<div class="stat"><div class="k">전체 배포</div><div class="v">${DEPS.length}</div></div>` +
     keys.map((k) => `<div class="stat"><div class="k">${depBadge(k)}</div><div class="v">${by[k]}</div></div>`).join('');
 
-  /* The listing is newest first, so the first deployment seen for a node and
-     work key is the one that holds the node folder now. */
-  const seen = new Map();
-  for (const d of DEPS) {
-    for (const n of d.nodes || []) {
-      const wk = workKeyOf(n, d);
-      const k = targetKey(n.target || {}) + '|' + wk.key;
-      if (!seen.has(k)) seen.set(k, { d, n, wk });
-    }
-  }
-  const rows = [...seen.values()];
+  const rows = currentWork(DEPS);
   $('mo-nodes').innerHTML = rows.length ? `<table>
     <tr><th>노드</th><th style="width:130px">작업 키</th><th>무엇</th><th style="width:96px">상태</th>
         <th>서비스 주소</th><th style="width:100px">배포</th><th style="width:170px">요청 시각</th></tr>
@@ -2420,10 +2461,10 @@ async function loadMonitor() {
       <td class="mono" style="font-size:12px">${esc(wk.key)}${wk.derived ? ' <span class="b b-mut">계산</span>' : ''}</td>
       <td class="mono" style="font-size:12px">${esc(whatOf(d.request))}</td>
       <td>${depBadge(n.status)}</td>
-      <td class="mono" style="font-size:12px">${esc(n.serviceUrl || '-')}</td>
+      <td class="mono" style="font-size:12px">${esc((n.status === 'running' && n.serviceUrl) || '-')}</td>
       <td><a class="link mono" style="font-size:12px" onclick="openDeployment(${jsq(d.id)})">${esc(String(d.id).slice(0, 8))}</a></td>
       <td style="font-size:12px;color:var(--ink-3)">${esc(fmtTime(d.createdAt))}</td>
-    </tr>`).join('')}</table>` : '<div class="empty">배포가 없습니다.</div>';
+    </tr>`).join('')}</table>` : '<div class="empty">노드에 올라간 배포가 없습니다.</div>';
 }
 
 /* ---------- 도구 ---------- */

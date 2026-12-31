@@ -91,9 +91,14 @@ func NewHandler(registry *tools.Registry) http.Handler {
 }
 
 // NewNamedHandler wraps the MCP server named name in a Streamable HTTP handler.
+//
+// The Host check of the SDK is off: it covers loopback addresses only and
+// takes no names, and internal/rest checks the Host of every route while
+// authentication is off.
 func NewNamedHandler(name string, registry *tools.Registry) http.Handler {
 	server := NewNamedServer(name, registry)
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{DisableLocalhostProtection: true})
 }
 
 // callHandler runs one registry tool and renders its result as a single JSON
