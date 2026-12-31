@@ -73,6 +73,12 @@ services:
       openbao:
         condition: service_started
         required: false
+      # So that Semaphore stops after AI-App, which stops its tasks and deletes
+      # the SSH keys it registered there on the way down. Not required: AI-App
+      # runs without Semaphore, or with one elsewhere.
+      semaphore:
+        condition: service_started
+        required: false
     ports:
       - "${AIAPP_SERVER_PORT:-8090}:8090"
     environment:
