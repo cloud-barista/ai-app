@@ -277,7 +277,7 @@ Swagger UI: `http://<AI-App 호스트>:8090/aiapp/api/index.html`. 모든 필드
 | `403` | 인증이 꺼진 AI-App 을 허용하지 않은 이름으로 부름, 다른 사이트의 웹 페이지가 보낸 쓰기 요청 (5절) |
 | `404` | 없는 모델·아티팩트·런타임·응용·배포, `POST /deployments` 의 대상 노드가 CB-Tumblebug 에 없음 (메시지에 `nsId/infraId/nodeId`) |
 | `409` | 아직 진행 중(`pending`·`deploying`)이거나 내리는 중(`removing`)인 배포를 `DELETE` |
-| `413` | 응용 업로드가 상한(`AIAPP_APP_UPLOAD_MAX_BYTES`, 기본 256 MiB)을 넘음 |
+| `413` | 응용 업로드가 상한(`AIAPP_APP_UPLOAD_MAX_BYTES`, 기본 256 MiB)을 넘음, 그 밖의 요청 본문이 4 MiB 를 넘음 (`POST /aiapp/engine/workflows/*` 는 64 KiB) |
 | `415` | `POST /aiapp/engine/workflows/*` 본문의 `Content-Type` 이 `application/json` 이 아님 |
 | `422` | `kind: k8s` 대상(자리만 있음), 그 런타임이 못 읽는 아티팩트 |
 | `500` | 기록·파일 저장 실패, 추천 구현이 카탈로그에 없는 후보를 돌려줌 |

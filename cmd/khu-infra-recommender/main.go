@@ -40,6 +40,7 @@ func run() error {
 		Addr:              address,
 		Handler:           infrarec.NewHandler(recommender, cfg.Auth.Token),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

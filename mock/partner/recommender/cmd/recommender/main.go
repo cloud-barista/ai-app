@@ -58,6 +58,7 @@ func main() {
 		Addr:              fmt.Sprintf(":%d", port),
 		Handler:           recommender.NewHandler(rec, token),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	log.Info().Int("port", port).Str("tumblebugUrl", cfg.Tumblebug.BaseURL).

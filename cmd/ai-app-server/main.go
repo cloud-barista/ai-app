@@ -54,7 +54,7 @@ const nodeDeployShutdownTimeout = 70 * time.Second
 // @title AI-MCMP AI-App Service (Prototype)
 // @version 0.1.0
 // @description Keeps an AI model catalog (models, the artifacts each is published as, and the inference runtime profiles they run on), registers AI applications as a name, files and a script with versions, deploys an inference service or an application onto nodes CB-Tumblebug already runs through Semaphore, publishes the same capabilities as MCP tools and archives every deploy and control call. Automation engine routes and the partner natural language agent routes are forwarded to their own processes.
-// @description With authentication off, a request is answered only under an IP address, localhost, a name without a dot or a name in AIAPP_ALLOWED_HOSTS, and gets 403 otherwise. A write request from a web page of another site gets 403 with or without authentication.
+// @description With authentication off, a request is answered only under an IP address, localhost, a name without a dot or a name in AIAPP_ALLOWED_HOSTS, and gets 403 otherwise. A write request from a web page of another site gets 403 with or without authentication. A request body over 4 MiB gets 413, except on POST /apps, which has a bound of its own.
 // @license.name Apache 2.0
 // @license.url http://www.apache.org/licenses/LICENSE-2.0.html
 // @BasePath /aiapp

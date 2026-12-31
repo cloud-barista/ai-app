@@ -123,6 +123,7 @@ func main() {
 		Addr:              fmt.Sprintf(":%d", s.port),
 		Handler:           e,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 	handler.MarkReady()
 
