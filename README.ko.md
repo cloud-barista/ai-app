@@ -379,7 +379,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_KHU_REC_ADDR` | `127.0.0.1:8094` | Rec | 경희대 인프라 추천기가 듣는 주소 |
 | `AIAPP_APP_MCP_URL` | `http://127.0.0.1:8090/aiapp/mcp` | Engine | 엔진이 쓰는 AI-App MCP 서버 |
 | `AIAPP_AUTH_TOKEN` | | App, Engine, NL | 준비 상태·콘솔·Swagger 를 뺀 전 경로의 bearer 토큰. 비면 인증이 꺼져, 포트에 닿는 누구나 전 경로를 쓸 수 있음(Docker Hub 계정 등록·삭제 포함). 개발용 호스트가 아니면 설정 |
-| `AIAPP_ALLOWED_HOSTS` | | App, Engine, NL, Rec | 쉼표로 나눈 호스트 이름. 스킴과 포트는 뺌. 인증이 꺼져 있으면 `Host` 가 IP 주소, `localhost`, `*.localhost`, 점 없는 이름(compose 서비스), `host.docker.internal`, 여기 적은 이름일 때만 답하고 나머지는 `403`. 이름을 이 주소로 돌려놓은 웹 페이지가 API 를 쓰지 못하게 하려는 것. 다른 사이트의 페이지가 보낸 쓰기 요청은 인증과 상관없이 `403`. 콘솔을 평문 HTTP 로 내보내면서 `Host` 를 바꾸는 프록시를 거치면 콘솔도 다른 사이트로 보이므로, 콘솔을 여는 이름을 여기 적음 |
+| `AIAPP_ALLOWED_HOSTS` | | App, Engine, NL, Rec | 쉼표로 나눈 호스트 이름. 스킴과 포트는 뺌. 인증이 꺼져 있으면 `Host` 가 IP 주소, `localhost`, `*.localhost`, 점 없는 이름(compose 서비스), `host.docker.internal`, 여기 적은 이름일 때만 답하고 나머지는 `403`. 이름을 이 주소로 돌려놓은 웹 페이지가 API 를 쓰지 못하게 하려는 것. `readyz` 경로는 어느 이름으로도 답함. 다른 사이트의 페이지가 보낸 쓰기 요청은 인증과 상관없이 `403`. 콘솔을 평문 HTTP 로 내보내면서 `Host` 를 바꾸는 프록시를 거치면 콘솔도 다른 사이트로 보이므로, 콘솔을 여는 이름을 여기 적음 |
 | `AIAPP_APP_TOKEN` | | Engine, NL | 엔진이 AI-App MCP 서버에 보내는 토큰 |
 | `AIAPP_ENGINE_APPROVAL_TOKEN` | | App, Engine | AI-Ops 승인 MCP 전용 토큰. 비면 승인 경로가 꺼짐. 쓰려면 `AIAPP_AUTH_TOKEN` 도 있어야 하고 서로 달라야 함 |
 | `AIAPP_ENGINE_APPLY_ENABLED` | `false` | Engine | 승인한 Revision 을 실제로 적용하는 도구를 엶. 승인 토큰이 필요함 |

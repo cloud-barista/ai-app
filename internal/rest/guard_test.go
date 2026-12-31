@@ -52,6 +52,8 @@ func TestGuardRefusesOtherSites(t *testing.T) {
 		{"console over http", open, guardRequest{method: del, path: "/aiapp/apps/x", host: "203.0.113.7:8090",
 			origin: "http://203.0.113.7:8090"}, ""},
 		{"readiness by name", open, guardRequest{method: get, path: "/aiapp/readyz", host: "aiapp.example.com"}, ""},
+		{"readiness of the partner agent by name", open, guardRequest{method: get, path: "/aiapp/partner/nl/readyz",
+			host: "aiapp.example.com"}, ""},
 		{"any host with a token", closed, guardRequest{method: get, path: "/aiapp/apps", host: "aiapp.example.com",
 			auth: bearer}, ""},
 

@@ -253,7 +253,7 @@ Authorization: Bearer <토큰>
 - 토큰 없이 열리는 경로: `GET /aiapp/readyz`, `GET /aiapp/ui`(운영자 콘솔), `/aiapp/api/*`(Swagger UI), `/aiapp/engine/readyz`, `/aiapp/partner/nl/readyz`.
 - 토큰이 틀리거나 없으면 `401 {"message":"Unauthorized"}` 입니다.
 - `AIAPP_AUTH_TOKEN` 이 비어 있으면 인증이 꺼집니다(기동 로그가 경고).
-- 인증이 꺼져 있으면 `Host` 가 IP 주소, `localhost`, 점 없는 이름, `host.docker.internal` 일 때만 답합니다. DNS 이름(`aiapp.example.com` 같은)으로
+- 인증이 꺼져 있으면 `Host` 가 IP 주소, `localhost`, `*.localhost`, 점 없는 이름, `host.docker.internal` 일 때만 답합니다. DNS 이름(`aiapp.example.com` 같은)으로
   부르려면 `AIAPP_AUTH_TOKEN` 을 정하거나 `AIAPP_ALLOWED_HOSTS` 에 그 이름을 적습니다. 아니면 `403` 이고, 본문에 고칠 설정이 나옵니다. `readyz` 는 어느 이름으로도 답합니다.
   AI-App 을 거치지 않고 엔진(`:8091`), 추천기(`:8092`, `:8094`), 자연어 에이전트(`:8093`)를 직접 불러도 같습니다.
 - 다른 사이트의 웹 페이지가 브라우저로 보낸 쓰기 요청은 인증과 상관없이 `403` 입니다. `curl`, MCP 클라이언트, 서버에서 부르는 요청은 해당하지 않습니다.

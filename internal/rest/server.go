@@ -261,7 +261,7 @@ func newEcho(cfg *config.Config, extraOpen ...string) *echo.Echo {
 	e.Server.IdleTimeout = idleTimeout
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
-	e.Use(GuardBrowser(cfg.Auth.Token, cfg.Server.AllowedHosts, enginePrefix+"/readyz"))
+	e.Use(GuardBrowser(cfg.Auth.Token, cfg.Server.AllowedHosts, enginePrefix+"/readyz", partnerNLPrefix+"/readyz"))
 	e.Use(RequireBearer(cfg.Auth.Token, extraOpen...))
 	e.Use(LimitBody)
 	return e
