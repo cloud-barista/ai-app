@@ -124,10 +124,6 @@ CB-Tumblebug is **not** included in the compose file; the containers look for it
 `http://host.docker.internal:1323/tumblebug` with its stock account (`default` / `default`). With one running there, `docker compose up -d`
 alone gives a working setup: `curl localhost:8090/aiapp/status` shows CB-Tumblebug and Semaphore connected.
 
-The compose file also runs an OpenBao for the Docker Hub account of the catalog sync. On a host that cannot pull its image
-`docker compose up` fails as a whole; put `AIAPP_OPENBAO_PROFILE=off` and `AIAPP_VAULT_ADDR=` in `.env` to leave it out, and
-`docker compose rm -sf openbao` to remove one that already runs.
-
 The defaults suit a development host on a trusted network. Semaphore is published on every interface at port `3001` with the
 admin `admin` / `default`, and whoever logs in can run playbooks on the nodes being deployed to. Set `AIAPP_SEMAPHORE_PASSWORD` in `.env`
 before the first start anywhere else. The console links each playbook run to its Semaphore task on the host name the console
