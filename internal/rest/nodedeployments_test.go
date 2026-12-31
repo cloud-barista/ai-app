@@ -325,7 +325,7 @@ func TestNodeDeploymentArgsReachTheRecordAndTheCompose(t *testing.T) {
 		t.Errorf("recorded args = %q", got)
 	}
 	want := `command: ["--model", "mistralai/Ministral-3-8B-Instruct-2512", "--port", "8000", ` +
-		`"--max-model-len", "32768", "--tokenizer-mode", "mistral", "--config-format", "mistral", "--load-format", "mistral", "--max-model-len", "16384"]`
+		`"--max-model-len", "32768", "--tokenizer-mode", "mistral", "--config-format", "mistral", "--load-format", "mistral", "--max-model-len", "16384", "--middleware", "aiapp_require_key.RequireAPIKey"]`
 	if !strings.Contains(d.Nodes[0].Compose, want) {
 		t.Errorf("node compose lacks %q:\n%s", want, d.Nodes[0].Compose)
 	}

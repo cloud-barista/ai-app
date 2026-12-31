@@ -9,10 +9,12 @@ package compose
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -36,11 +38,32 @@ var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 const hfTokenEnv = "HF_TOKEN"
 
 // APIKeyEnv is the variable `vllm serve` reads its API key from when no
-// --api-key is given. With it set, vLLM answers 401 on /v1 paths without
-// `Authorization: Bearer <key>` and leaves /health open. The key goes into
-// the environment rather than the command, so that it shows in neither
-// `docker ps` nor the process list nor the arguments vLLM logs at start.
+// --api-key is given. vLLM itself asks for it on some paths only, so a file
+// rendered with a key also loads the middleware of APIKeyFile, which answers
+// 401 without `Authorization: Bearer <key>` on every path but /health and
+// /metrics. The key goes into the environment rather than the command, so that
+// it shows in neither `docker ps` nor the process list nor the arguments vLLM
+// logs at start.
 const APIKeyEnv = "VLLM_API_KEY"
+
+// APIKeyFile is the file a compose file rendered with an API key mounts from
+// its own folder: the middleware APIKeyMiddleware. Without the file the
+// engine does not start.
+const APIKeyFile = "aiapp_require_key.py"
+
+// APIKeyMiddleware is the content of APIKeyFile.
+//
+//go:embed aiapp_require_key.py
+var APIKeyMiddleware []byte
+
+const (
+	// apiKeyDir is where the engine container finds APIKeyFile, added to
+	// PYTHONPATH.
+	apiKeyDir = "/opt/aiapp/python"
+	// apiKeyClass is what `vllm serve --middleware` imports.
+	apiKeyClass   = "aiapp_require_key.RequireAPIKey"
+	pythonPathEnv = "PYTHONPATH"
+)
 
 // pullService is the one-shot service of the ollama and docker-model-runner
 // templates that pulls the model into the server.
@@ -122,8 +145,8 @@ type Options struct {
 	// service sets and the artifact's catalog arguments for the runtime. Only
 	// vllm takes them.
 	Args []string
-	// APIKey is the key a vllm engine requires on its /v1 paths, set as
-	// APIKeyEnv. Only vllm takes one.
+	// APIKey is the key a vllm engine requires, set as APIKeyEnv. The
+	// rendered file then needs APIKeyFile beside it. Only vllm takes one.
 	APIKey string
 }
 
@@ -147,6 +170,9 @@ type view struct {
 	Embedding bool
 	Args      []string
 	Env       []envVar
+	// KeyFile and KeyDir are APIKeyFile and apiKeyDir of a render with an
+	// API key.
+	KeyFile, KeyDir string
 }
 
 // Render builds the docker-compose.yml for artifact of m run with engine.
@@ -198,7 +224,15 @@ func Render(m *model.Model, artifact *model.Artifact, engine *model.RuntimeProfi
 		return "", err
 	}
 	if opts.APIKey != "" {
-		env = append(env, envVar{Name: APIKeyEnv, Value: escapeDollar(opts.APIKey)})
+		// vLLM puts the middleware of the last --middleware outermost.
+		v.Args = append(v.Args, "--middleware", apiKeyClass)
+		v.KeyFile, v.KeyDir = APIKeyFile, apiKeyDir
+		path := apiKeyDir
+		if given := opts.Env[pythonPathEnv]; given != "" {
+			path += ":" + given
+		}
+		env = slices.DeleteFunc(env, func(e envVar) bool { return e.Name == pythonPathEnv })
+		env = append(env, envVar{Name: APIKeyEnv, Value: escapeDollar(opts.APIKey)}, envVar{Name: pythonPathEnv, Value: escapeDollar(path)})
 		sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
 	}
 	v.Env = env
@@ -301,7 +335,8 @@ services:
       - "{{.Engine.Port}}:{{.Engine.Port}}"
     ipc: host{{template "env" .}}
     volumes:
-      - hf-cache:/root/.cache/huggingface{{template "gpu" .}}
+      - hf-cache:/root/.cache/huggingface{{if .KeyFile}}
+      - ./{{.KeyFile}}:{{.KeyDir}}/{{.KeyFile}}:ro{{end}}{{template "gpu" .}}
 
 volumes:
   hf-cache:

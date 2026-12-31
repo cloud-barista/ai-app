@@ -304,7 +304,7 @@ curl -sS -H "$AUTH" -X DELETE "$AIAPP_URL/deployments/$id"
 ```
 
 - `202`·`removing` 이면 `removed` 또는 `remove-failed` 가 될 때까지 읽습니다. 할 일이 없으면 바로 `200`·`removed` 입니다.
-- 아직 `pending`·`deploying` 인 배포는 `409` 입니다. 끝난 뒤 다시 부릅니다.
+- 아직 `pending`·`deploying` 인 배포는 `409` 입니다. 같은 노드에 같은 것을 다시 배포하는 중일 때 앞 배포를 내려도 `409` 입니다. 끝난 뒤 다시 부릅니다.
 - `remove-failed` 면 `DELETE` 를 다시 부르면 남은 노드만 다시 시도합니다.
 - 컨테이너만 내리고 모델 가중치(named volume)와 연 포트는 남깁니다.
 

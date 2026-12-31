@@ -65,7 +65,7 @@ API 는 두 층입니다. **관리 API** 는 AI-App 서버 하나가 열고, 무
 |---|---|---|---|
 | 관리 API | `http://<AI-App 호스트>:8090/aiapp/...` (9절 목록) | `Authorization: Bearer <토큰>` (5절). `readyz`·Swagger·콘솔은 토큰 없이 | AI-Web, ETRI 스크립트, MCP 클라이언트 |
 | Swagger | `http://<AI-App 호스트>:8090/aiapp/api/index.html` | 없음 (화면에서 Authorize 로 토큰을 넣고 바로 불러 볼 수 있음) | 개발자 |
-| 추론 서비스 (vLLM) | `http://<노드>:8000/v1` (OpenAI 호환: `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`) | `/v1/*` 는 `Authorization: Bearer <apiKey>`, 없거나 틀리면 `401`. `apiKey` 는 `GET /aiapp/endpoints` 에서 받음. `/health` 는 키 없이 열림 | 응용, 포털 |
+| 추론 서비스 (vLLM) | `http://<노드>:8000/v1` (OpenAI 호환: `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`) | 모든 경로에 `Authorization: Bearer <apiKey>`, 없거나 틀리면 `401`(`/invocations`·`/pooling`·`/score`·`/rerank` 도). `apiKey` 는 `GET /aiapp/endpoints` 에서 받음. `/health` 와 `/metrics` 만 키 없이 열림 | 응용, 포털 |
 | 추론 서비스 (Ollama) | `http://<노드>:11434` (Ollama API `/api/*`), `http://<노드>:11434/v1` (OpenAI 호환) | 없음 (Ollama 에는 API 키 기능이 없음) | 응용, 포털 |
 | 응용 | `http://<노드>:<응용 포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체의 로그인 | 사람 (브라우저), 응용 API |
 
@@ -80,8 +80,8 @@ API 는 두 층입니다. **관리 API** 는 AI-App 서버 하나가 열고, 무
   CB-Tumblebug 에서 노드를 읽어 **지금 IP** 로 주소를 만듭니다. 다시 켠 뒤에 다시 배포하지 않아도 새 주소가 나옵니다.
 - 노드 상태는 `nodeStatus` 에 CB-Tumblebug 이 준 그대로(`Running`, `Suspended`, `Terminated`, `Failed` 등) 들어갑니다.
   **`Running` 일 때만 `available: true` 이고 `host`·`url`·`healthUrl`·`urls` 가 있습니다.** 정지한 노드는 다시 켤 때 IP 가
-  바뀔 수 있어 주소를 내지 않습니다. CB-Tumblebug 을 못 읽으면 `nodeStatus: unknown`, 노드가 없어졌으면 `not-found` 이고 둘 다
-  주소가 없습니다. 이런 배포도 목록에서 빠지지 않습니다. 주소가 있는 것만 보려면 `?available=true` 를 붙입니다.
+  바뀔 수 있어 주소를 내지 않습니다. CB-Tumblebug 을 못 읽거나 노드 하나에 5초, 전체 10초 안에 답이 없으면
+  `nodeStatus: unknown`, 노드가 없어졌으면 `not-found` 이고 둘 다 주소가 없습니다. 이런 배포도 목록에서 빠지지 않습니다. 주소가 있는 것만 보려면 `?available=true` 를 붙입니다.
 
 응답 예입니다(IP 는 `<vm2>` 로 가림).
 
@@ -277,7 +277,7 @@ Swagger UI: `http://<AI-App 호스트>:8090/aiapp/api/index.html`. 모든 필드
 | `401` | 토큰 없음·틀림 |
 | `403` | 인증이 꺼진 AI-App 을 허용하지 않은 이름으로 부름, 다른 사이트의 웹 페이지가 보낸 쓰기 요청 (5절) |
 | `404` | 없는 모델·아티팩트·런타임·응용·배포, `POST /deployments` 의 대상 노드가 CB-Tumblebug 에 없음 (메시지에 `nsId/infraId/nodeId`) |
-| `409` | 아직 진행 중(`pending`·`deploying`)이거나 내리는 중(`removing`)인 배포를 `DELETE` |
+| `409` | 아직 진행 중(`pending`·`deploying`)이거나 내리는 중(`removing`)인 배포를 `DELETE`. 같은 작업 키의 더 새 배포가 그 노드에서 진행 중이고 아직 서비스를 띄우기 전일 때도 같음(새 배포가 끝난 뒤 다시 부름) |
 | `413` | 응용 업로드가 상한(`AIAPP_APP_UPLOAD_MAX_BYTES`, 기본 256 MiB)을 넘음, 그 밖의 요청 본문이 4 MiB 를 넘음 (`POST /aiapp/engine/workflows/*` 는 64 KiB) |
 | `415` | `POST /aiapp/engine/workflows/*` 본문의 `Content-Type` 이 `application/json` 이 아님 |
 | `422` | `kind: k8s` 대상(자리만 있음), 그 런타임이 못 읽는 아티팩트 |
@@ -314,7 +314,7 @@ CB-Tumblebug 0.13.8 은 없는 노드와 없는 인프라에 `404` 가 아니라
 | `failed` | 모든 노드 실패 | `nodes[].error`, `GET .../logs` |
 | `partial` | 일부 노드만 `running`, 나머지는 실패 | 실패한 노드만 다시 배포 |
 | `dry-run` | 파일 배치까지만 함 | 실제 배포는 AI-App 운영자가 dry-run 을 꺼야 함 |
-| `interrupted` | 진행 중에 AI-App 이 멈췄거나 재기동됨. 노드가 어떻게 됐는지 모름 | 다시 배포 |
+| `interrupted` | 진행 중에 AI-App 이 멈췄거나 재기동됨. 노드가 어떻게 됐는지 모름. AI-App 이 강제로 끝났거나 Semaphore 가 먼저 꺼져 정리하지 못했으면(`nodes[].steps[].cleanupErrors`), 다시 뜰 때 그 Semaphore 작업을 멈추고 SSH 키를 지운 뒤 `nodes[].notes` 에 적음. 그동안(2분까지) 그 노드의 같은 런타임·응용 배포는 `waiting-node-lock` 으로 기다림 | 다시 배포 |
 | `removing` | `DELETE` 를 받아 노드에서 내리는 중 | 계속 읽음 |
 | `removed` | 모든 노드에서 내림 | 끝 |
 | `remove-failed` | 일부 노드에서 내리기 실패 | `nodes[].error` 를 보고 `DELETE` 를 다시 부르면 남은 노드만 다시 시도 |
@@ -324,6 +324,11 @@ CB-Tumblebug 0.13.8 은 없는 노드와 없는 인프라에 `404` 가 아니라
 `succeeded` 로 적던 형식이라, AI-App 이 읽을 때 `running` 을 `deploying` 으로, `succeeded` 를 `running` 으로 바꾸고 새 형식으로 다시
 씁니다. 그때 `deploying` 이 된 기록은 다른 진행 중 기록처럼 `interrupted` 가 됩니다. 아카이브(`GET /aiapp/archive`)의 줄은 적힌
 그대로 둡니다.
+
+playbook 로그(`GET .../logs`)는 기록 파일이 아니라 그 옆 `<기록 파일 이름에서 .json 을 뺀 것>-logs/<배포 id>/` 폴더에 단계마다 한 파일로
+둡니다. 백업할 때는 이 폴더도 같이 받습니다. 로그가 기록 파일 안에 든 이전 판의 파일은 기동할 때 읽어서 이 폴더로 옮깁니다. 형식 버전은
+그대로라 이전 판의 AI-App 으로 되돌려도 기록은 읽히지만, 이전 판은 이 폴더를 몰라서 옮긴 로그가 빈 것으로 보입니다. 다시 올리면
+보입니다.
 
 노드 하나가 `running` 이 되기까지 확인하는 것은 아래와 같습니다. 자세한 것은 그림 아래 두 문단입니다.
 
@@ -392,7 +397,7 @@ curl -sS -H "$AUTH" "$AIAPP_URL/deployments/$id/progress"
 | `phase` | 그동안 하는 일 |
 |---|---|
 | `reading-node` | CB-Tumblebug 에서 노드와 SSH 키를 읽음 |
-| `staging` | 공유 stage 폴더에 compose·스크립트·`.env` 를 둠 (dry-run 은 여기서 끝) |
+| `staging` | 공유 stage 폴더에 compose·스크립트·`.env` 를 둠 (dry-run 은 여기서 끝). 폴더는 노드의 같은 런타임·같은 응용마다 최근 배포와 최근 dry-run 의 것만 남고, 지워지면 기록의 `stageDir` 가 빠짐 |
 | `checking-ssh` | 노드에 SSH 로그인만 해 보고 사용자를 정함 (`targets[].sshUser` 를 주면 건너뜀). 부팅 중인 노드면 1분쯤 걸림 |
 | `waiting-node-lock` | 같은 노드의 같은 작업 키(런타임·응용 이름)를 다른 배포가 하고 있어서 기다림 |
 | `install-docker` | docker(GPU 노드면 NVIDIA Container Toolkit 까지)를 설치. 이미 있으면 금방 끝남 |
@@ -479,7 +484,7 @@ curl -sS -H "Authorization: Bearer $AIAPP_AUTH_TOKEN" "$AIAPP_URL/models?limit=2
 | GET | `/aiapp/apps` | 응용 목록 (버전, 파일, 포트). `name` 순, 페이지 (9-0) |
 | GET | `/aiapp/apps/{name}` | 응용 하나 (모든 버전) |
 | GET | `/aiapp/apps/{name}/versions/{version}` | 응용 한 버전 |
-| DELETE | `/aiapp/apps/{name}` | 응용 삭제 (모든 버전). 노드에 올라간 것은 그대로. 쓴 버전 번호는 다시 쓰지 않아서, 같은 이름으로 다시 올리면 지우기 전 가장 높은 번호 다음부터 붙음 |
+| DELETE | `/aiapp/apps/{name}` | 응용 삭제 (모든 버전). 노드에 올라간 것은 그대로. 이미 `202` 를 받은 배포는 접수 때 떠 둔 파일로 끝까지 감. 쓴 버전 번호는 다시 쓰지 않아서, 같은 이름으로 다시 올리면 지우기 전 가장 높은 번호 다음부터 붙음 |
 | GET | `/aiapp/catalog/sync` | 카탈로그 자동 수집 상태: 켜짐, 실행 중, 다음 실행 시각, 출처마다 닿는지·받은 수·결과, 지운 수(`removed`) |
 | POST | `/aiapp/catalog/sync` | 지금 바로 수집. `202`, 이미 도는 중이면 `409`, 꺼져 있으면 `503` |
 | PUT | `/aiapp/credentials/dockerhub` | 수집이 로그인할 Docker Hub 계정 등록 (`username`, `token`). 있던 계정은 바꿔 씀. 다음 수집부터 쓰임 |
@@ -635,7 +640,7 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 | `targets[].sshUser` | 생략 가능. 1~32자, `[a-z_][a-z0-9_-]*`, 어기면 `400`. 주면 그 노드의 Semaphore 인벤토리에 CB-Tumblebug 의 사용자(`nodeUserName`) 대신 이 사용자를 쓰고, 아래의 사용자 시도를 하지 않음(`nodes[].sshUserSource: request`). 빼면 AI-App 이 SSH 인증을 해 보고 사용자를 고름(아래). SSH 키는 어느 쪽이든 CB-Tumblebug 이 가진 키. 실제로 접속한 사용자는 `nodes[].sshUser` 와 `nodes[].steps[].sshUser`(`GET .../logs` 의 단계에도)에 남고, `nodes[].node.user` 는 CB-Tumblebug 이 알려 준 사용자 그대로. 같은 배포의 `DELETE`(compose-down)도 배포 때 남긴 사용자로 접속함 |
 | `inference.runtimeId` | 빼면 아티팩트의 첫 런타임 |
 | `inference.gpu` | 빼면 노드 스펙의 `acceleratorType` 이 `gpu` 인지로 정함. 스펙을 못 읽으면 `false` 이고 `notes` 에 이유. `true` 로 정해지면 런타임이 GPU 위에 있는지 확인하고, 아니면 노드가 `failed`(7절 헬스) |
-| `inference.apiKey` | vLLM 의 API 키. 생략 가능. 16~128자, `[A-Za-z0-9._~-]`, 어기면 `400`. 빼면 그 노드에 같은 런타임으로 앞서 배포한 기록의 키를 그대로 쓰고, 없으면 AI-App 이 난수 32자(16진수)를 만듦. 대상 노드가 여럿이면 준 키는 모든 노드에 같고, 만든 키는 노드마다 다름. vLLM 에는 컨테이너 환경 변수 `VLLM_API_KEY` 로 넘겨 `docker ps`·프로세스 인자에 안 보임. 배포 기록(`nodes[].apiKey`, `nodes[].compose`)과 노드의 compose 파일에 **평문으로** 남음. `inference.env` 에 `VLLM_API_KEY` 를 넣으면 `400`. Ollama 는 키 기능이 없어 주면 `400` |
+| `inference.apiKey` | vLLM 의 API 키. 생략 가능. 16~128자, `[A-Za-z0-9._~-]`, 어기면 `400`. 빼면 그 노드에 같은 런타임으로 앞서 배포한 기록의 키를 그대로 쓰고, 없으면 AI-App 이 난수 32자(16진수)를 만듦. 대상 노드가 여럿이면 준 키는 모든 노드에 같고, 만든 키는 노드마다 다름. vLLM 에는 컨테이너 환경 변수 `VLLM_API_KEY` 로 넘겨 `docker ps`·프로세스 인자에 안 보임. `/v1` 밖의 경로도 키를 요구하도록 `aiapp_require_key.py` 를 노드에 같이 두고 `--middleware` 로 붙임. vLLM 의 Rust 프런트엔드(`VLLM_USE_RUST_FRONTEND=1`)는 `--middleware` 를 받지 않아 쓸 수 없음. 배포 기록(`nodes[].apiKey`, `nodes[].compose`)과 노드의 compose 파일에 **평문으로** 남음. `inference.env` 에 `VLLM_API_KEY` 를 넣으면 `400`. Ollama 는 키 기능이 없어 주면 `400` |
 | `inference.args` | 런타임 명령 뒤에 붙는 인자. vLLM 이면 서비스가 넣는 `--model`·`--port` 와 카탈로그 아티팩트의 `runtimes[].args` 가 먼저 오고 그 뒤에 붙음. 같은 플래그가 되풀이되면 vLLM 은 마지막 값을 써서 요청이 카탈로그 인자를 덮어씀. 예 `["--max-model-len", "16384"]`. 32개까지, 하나에 1~256자, 제어 문자·줄바꿈 불가, `--model`·`--port`·`--host` 는 `400`. Ollama 는 받지 않아 `400` |
 | `app.version` | 빼거나 `0` 이면 최신 버전 |
 | `app.ports` | 이 배포에서만 업로드 때의 `ports` 를 바꿈 |

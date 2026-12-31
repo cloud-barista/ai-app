@@ -328,6 +328,28 @@ func runningApp(id string, created time.Time, nodes ...string) model.NodeDeploym
 	return d
 }
 
+func TestTheAnswerIsTheAcceptedStateAlsoWhenTheWorkAlreadyEnded(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	f.svc.spawn = func(work func()) { work() }
+
+	created, err := f.svc.Create(ctx, appReq("vm1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := f.svc.Get(ctx, created.ID); created.Status != model.NodeDeployPending || d.Status != model.NodeDeployRunning {
+		t.Errorf("Create answered %s with the record %s, want pending and running", created.Status, d.Status)
+	}
+	removing, err := f.svc.Remove(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := f.svc.Get(ctx, created.ID); removing.Status != model.NodeDeployRemoving ||
+		removing.Nodes[0].Status != model.NodeDeployRemoving || d.Status != model.NodeDeployRemoved {
+		t.Errorf("Remove answered %s/%s with the record %s, want removing and removed", removing.Status, removing.Nodes[0].Status, d.Status)
+	}
+}
+
 func TestRemoveInADryRunServiceSendsNothingAndKeepsTheStatus(t *testing.T) {
 	f := newFixture(t, true)
 	storeRecord(t, f, runningApp("real", time.Now().UTC(), "vm1"))
@@ -442,5 +464,80 @@ func TestOpenStoreMarksRemovingRecordsRemoveFailed(t *testing.T) {
 	if a.Status != model.NodeDeployRemoveFailed || a.Nodes[0].Status != model.NodeDeployRemoveFailed ||
 		a.Nodes[0].Error == "" || a.Nodes[1].Status != model.NodeDeployRemoved || a.RemovedAt == nil {
 		t.Errorf("a = %+v", a)
+	}
+}
+
+// installing starts a deployment of app on vm1 that is held in
+// install-docker, which will fail once release is called.
+func installing(t *testing.T, f *fixture) (d *model.NodeDeployment, release func()) {
+	t.Helper()
+	block := make(chan struct{})
+	before := f.runner.count()
+	f.runner.mu.Lock()
+	f.runner.block = block
+	f.runner.statuses["203.0.113.11 "+PlaybookInstallDocker] = semaphore.StatusError
+	f.runner.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	d, err := f.svc.Create(context.Background(), appReq("vm1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); f.runner.count() == before; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("install-docker did not start")
+		}
+	}
+	return d, func() {
+		f.runner.mu.Lock()
+		f.runner.block = nil
+		f.runner.mu.Unlock()
+		close(block)
+	}
+}
+
+func TestRemoveIsRefusedUntilALaterDeploymentShowsItsOutcome(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	a := deployed(t, f, appReq("vm1"))
+	b, release := installing(t, f)
+	if _, err := f.svc.Remove(ctx, a.ID); !errors.Is(err, ErrBusy) {
+		t.Errorf("Remove while the later deployment installs docker = %v, want ErrBusy", err)
+	}
+	release()
+	if b := waitFinished(t, f.svc, b.ID); b.Status != model.NodeDeployFailed {
+		t.Fatalf("later deployment = %s, want failed", b.Status)
+	}
+	if _, err := f.svc.Remove(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitRemoved(t, f.svc, a.ID)
+	if got := len(downRuns(f, 0)); got != 1 {
+		t.Errorf("compose-down ran %d times, want once: the older containers still ran", got)
+	}
+}
+
+func TestADeploymentMarkedReplacedByOneThatNeverStartedCanBeTakenDown(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	a := runningApp("older", now.Add(-time.Hour), "vm1")
+	a.Status = model.NodeDeployRemoved
+	markNodeRemoved(&a.Nodes[0], replacedNote("later"), now)
+	storeRecord(t, f, a)
+	b := runningApp("later", now, "vm1")
+	b.Status, b.Nodes[0].Status = model.NodeDeployFailed, model.NodeDeployFailed
+	b.Nodes[0].Steps = b.Nodes[0].Steps[:1]
+	storeRecord(t, f, b)
+
+	if _, err := f.svc.Remove(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitRemoved(t, f.svc, a.ID)
+	if _, err := f.svc.Remove(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitRemoved(t, f.svc, a.ID)
+	if got := len(downRuns(f, 0)); got != 1 {
+		t.Errorf("compose-down ran %d times for two removals, want once", got)
 	}
 }

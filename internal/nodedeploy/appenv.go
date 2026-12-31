@@ -50,7 +50,7 @@ func (s *Service) bindInference(ctx context.Context, target model.NodeDeployTarg
 		NsID: target.NsID, InfraID: target.InfraID, NodeID: target.NodeID,
 		Type: model.NodeDeployTypeInference, Available: &available,
 	}
-	for _, endpoint := range s.Endpoints(ctx, filter) {
+	for _, endpoint := range s.endpoints(ctx, filter, 0) {
 		if endpoint.DeploymentID != binding.DeploymentID || endpoint.URL == "" {
 			continue
 		}

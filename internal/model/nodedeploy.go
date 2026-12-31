@@ -145,8 +145,8 @@ type NodeInferenceReq struct {
 	// service and refused. Runtime ollama takes none and refuses them.
 	Args []string `json:"args,omitempty" example:"--max-model-len,32768"`
 	// APIKey is the key callers of a vllm service send as
-	// `Authorization: Bearer <apiKey>` on /v1 paths; /health stays open. It
-	// is 16 to 128 characters of [A-Za-z0-9._~-]. Omitted, each node keeps
+	// `Authorization: Bearer <apiKey>`; only /health and /metrics are open
+	// without it. It is 16 to 128 characters of [A-Za-z0-9._~-]. Omitted, each node keeps
 	// the key of its previous deployment of the same work key, or gets a
 	// new random one. The key is given to vLLM as the VLLM_API_KEY
 	// environment variable and shown in the node results and on
@@ -493,7 +493,9 @@ type NodeDeployResult struct {
 	// not be read.
 	Notes []string `json:"notes,omitempty"`
 	// StageDir is the folder the files were placed in on the shared stage
-	// volume: <AIAPP_STAGE_ROOT>/<deployment id>/<csp>-<node id>.
+	// volume: <AIAPP_STAGE_ROOT>/<deployment id>/<csp>-<node id>. It is
+	// empty once that folder was removed, after the deployment was taken down
+	// or a later one of the same work key ended.
 	StageDir string `json:"stageDir,omitempty" example:"/var/lib/aiapp/stage/3f9b2c4e-8a51-4d27-9e0c-5b1f6a7d2e48/aws-vm1"`
 	// WorkKey names what the deployment occupies on the node: ms-<runtime>
 	// for an inference service, app-<name> for an application. A later deployment of
@@ -626,7 +628,8 @@ type NodeDeployStep struct {
 	// GET /deployments/{id}/logs and left out of the deployment record.
 	Output []string `json:"output,omitempty"`
 	// CleanupErrors name the Semaphore key or inventory of this run that
-	// could not be deleted. A key named here may still be stored in Semaphore.
+	// could not be deleted. A key named here may still be stored in Semaphore;
+	// it is deleted at the next start of the service, which empties this.
 	CleanupErrors []string `json:"cleanupErrors,omitempty"`
 	// Error is why the run could not be registered, started or followed.
 	Error      string     `json:"error,omitempty"`

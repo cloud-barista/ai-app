@@ -24,7 +24,7 @@ func servedPorts(req *model.NodeDeploymentReq, p *plan) []int {
 	if len(req.App.Ports) > 0 {
 		return slices.Clone(req.App.Ports)
 	}
-	return slices.Clone(p.appPorts)
+	return slices.Clone(p.app.Ports)
 }
 
 // openPorts opens ports inbound over TCP from openPortsCIDR in every security

@@ -2,12 +2,14 @@ package nodedeploy
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
 	"github.com/ish-hcc/ai-agent-proto/internal/semaphore"
+	"github.com/ish-hcc/ai-agent-proto/internal/tumblebug"
 )
 
 func endpointsOf(f *fixture, filter EndpointFilter) []model.Endpoint {
@@ -229,5 +231,45 @@ func TestEndpointsOfANodeNotRunningHaveNoAddress(t *testing.T) {
 	got := endpointsOf(f, EndpointFilter{Available: &yes})
 	if len(got) != 1 || got[0].NodeID != "vm1" || got[0].URL != "http://203.0.113.98:11434/v1" {
 		t.Errorf("after resume = %+v, want vm1 on its new IP", got)
+	}
+}
+
+// silentNodes never answers a read of a node: it ends when the caller gives up.
+type silentNodes struct{ Tumblebug }
+
+func (silentNodes) GetNode(ctx context.Context, _, _, _ string) (*tumblebug.Node, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestEndpointsDoNotWaitForACBTumblebugThatDoesNotAnswer(t *testing.T) {
+	f := newFixture(t, false)
+	// More nodes than are read at once, so that reads also wait for a slot.
+	nodes := make([]string, 4*endpointReadParallel)
+	for i := range nodes {
+		nodes[i] = fmt.Sprintf("node%02d", i)
+	}
+	d := runningApp("app1", time.Now().UTC(), nodes...)
+	for i := range d.Nodes {
+		d.Nodes[i].Node = &model.NodeDeployNode{CSP: "aws", Host: "203.0.113.11"}
+	}
+	storeRecord(t, f, d)
+	f.svc.tb = silentNodes{f.svc.tb}
+	f.svc.nodeTimeout, f.svc.listTimeout = 100*time.Millisecond, 150*time.Millisecond
+
+	done := make(chan []model.Endpoint, 1)
+	go func() { done <- endpointsOf(f, EndpointFilter{}) }()
+	select {
+	case list := <-done:
+		if len(list) != len(nodes) {
+			t.Fatalf("endpoints = %d, want every deployment listed (%d)", len(list), len(nodes))
+		}
+		for _, e := range list {
+			if e.NodeStatus != model.EndpointNodeUnknown || e.Available || len(e.URLs) != 0 {
+				t.Errorf("%s endpoint = %+v, want nodeStatus unknown and no address", e.NodeID, e)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listing waits for CB-Tumblebug past its limit")
 	}
 }

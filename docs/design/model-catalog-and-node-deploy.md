@@ -181,7 +181,7 @@ CB-Tumblebug 구조 그대로 받는다.
 | 필드 | 뜻 |
 |------|----|
 | `inference.args` | 런타임 기동 인자(예 vLLM `--max-num-seqs`) |
-| `inference.apiKey` | vLLM 의 API 키. 비면 만들어 넣는다. `/v1` 은 `Authorization: Bearer` 를 요구하고 `/health` 는 열어 둔다. Ollama 는 키를 거절한다 |
+| `inference.apiKey` | vLLM 의 API 키. 비면 만들어 넣는다. `/health` 와 `/metrics` 말고는 모든 경로가 `Authorization: Bearer` 를 요구한다. vLLM 은 `/v1`·`/v2`·`/inference`·`/cohere` 만 막으므로, 나머지(`/invocations`·`/pooling` 등)를 막는 미들웨어 파일 `aiapp_require_key.py` 를 compose 파일 옆에 두고 `--middleware` 로 붙인다. 파일이 없으면 vLLM 이 뜨지 않는다. Ollama 는 키를 거절한다 |
 | `app.inferenceBinding` | 같은 노드의 추론 배포 주소·키를 응용 `.env` 의 지정한 변수 이름으로 넣는다 |
 | `app.envFrom` | 응용 환경변수 값을 AI-App 서버의 `AIAPP_DEPLOY_SECRET_*` 에서 가져온다. 배포 기록에는 이름만 남는다 |
 | `placementReview` | CB-Tumblebug 사전 검토 결과(`specId`, `imageId`, 상태, 비용). 접수할 때와 실행 직전에 노드와 대조해 다르면 거절한다 |
@@ -196,6 +196,15 @@ CB-Tumblebug 구조 그대로 받는다.
 ```
 
 AI-App 컨테이너와 Semaphore 컨테이너가 같은 볼륨을 같은 경로로 마운트한다. playbook 은 이 폴더를 노드로 복사한다.
+
+응용의 파일은 접수할 때 `<배포 uuid>/.app/` 에 한 번 복사하고, 모든 노드의 폴더를 거기서 만든다. 배포가 도는 동안 응용을 지우고 같은
+이름으로 다시 올려도 노드마다 다른 스크립트가 깔리지 않는다. 복사할 때 파일의 SHA-256 이 접수한 버전의 것과 다르면 배포는 실패로
+끝난다. 이 복사본은 배포가 끝나면 지운다.
+
+`.env` 와 compose 파일에는 비밀값이 들어가므로 폴더는 `0750`, 파일은 `0640` 이고 다른 계정은 못 읽는다. Semaphore 는 uid 가 달라서
+(이미지에서 1001) 그룹으로 읽는다. compose 구성은 Semaphore 에 AI-App 이미지의 그룹(10001)을 `group_add` 로 준다. compose 밖에서는
+띄우는 사람이 같은 일을 한다. AI-App 은 기동할 때 stage 최상위 폴더에서 다른 계정의 권한을 뺀다. 노드에서는 `.env` 와
+`docker-compose.yml` 이 `0600`(root) 이고, 나머지 파일은 컨테이너가 bind mount 로 읽을 수 있어 `0644` 로 둔다.
 
 ### 4.4 Semaphore 실행 (노드 하나 기준)
 
@@ -218,7 +227,8 @@ AI-App 컨테이너와 Semaphore 컨테이너가 같은 볼륨을 같은 경로�
 `deploying`, 모든 노드에서 확인이 끝나면 `running` 이다. `running` 은 배포가 끝난 시점의 결과이고, 그 뒤 노드를 다시 보지는 않는다.
 배포 기록 파일에는 형식 버전(`version`)을 적는다. 버전이 없는 파일(진행 중 `running`, 성공 `succeeded` 로 적던 형식)은 읽을 때
 `running` 을 `deploying` 으로, `succeeded` 를 `running` 으로 바꿔 다시 쓰고, `deploying` 이 된 기록은 다른 진행 중 기록처럼
-`interrupted` 로 둔다. 아카이브 줄은 적힌 그대로 둔다.
+`interrupted` 로 둔다. 아카이브 줄은 적힌 그대로 둔다. 진행이 바뀔 때마다 기록 파일 전체를 다시 쓰므로, 크기의 대부분인 playbook
+로그는 파일 옆 `-logs/<배포 id>/` 폴더에 단계마다 따로 둔다.
 
 ![배포 기록의 상태](../figures/09-deploy-states.svg)
 
@@ -254,7 +264,15 @@ Semaphore 화면에서 대상이 `127.0.0.1` 로만 보이고 병렬 실행을 �
   named volume 은 남는다). 파일 하나를 bind mount 한 컨테이너는 파일을 새로 바꿔도 옛 파일을 계속 보고, script 가 컨테이너를
   다시 만든다는 보장이 없어서다. 프로젝트가 없으면 아무 일도 하지 않는다. 다시 배포하는 동안 응용이 잠깐 끊기는 것은 감수한다.
 - 같은 노드의 같은 작업 키는 서비스 안에서 한 배포씩 돈다. 앞 배포가 끝나야 다음 배포가 Semaphore 태스크를 시작한다.
-- 공유 저장소 stage 폴더(`<uuid>/<csp>-<nodeId>/`)와 배포 기록은 지금처럼 배포 ID 별로 남는다. 배포 기록의 노드 결과에
+  AI-App 이 강제로 끝나면 이 순서를 지키던 잠금이 같이 없어지므로, 다시 뜰 때 기록에 끝이 없는 단계의 태스크를 Semaphore 에서
+  멈추고 그 key·inventory 를 지운다. 끝은 있지만 정리에 실패한 단계(`cleanupErrors`)도 같다. 그때까지(2분 상한) 그 작업 키를 잡아
+  두고, 못 치운 것은 기록을 그대로 두어 다음 기동 때 다시 한다. Semaphore 를 여럿이 쓸 수 있어 이름이 이 배포·노드의 것인
+  key·inventory 와 그 inventory 를 쓰는 태스크만 건드린다.
+  노드에 남는 것은 나중에 접수된 배포다. 나중 것이 먼저 노드를 잡아 서비스를 띄웠으면, 늦게 온 앞 배포는 아무것도 돌리지 않고 실패로 끝난다.
+- 배포 기록은 배포 ID 별로 남는다. 공유 저장소 stage 폴더(`<uuid>/<csp>-<nodeId>/`)는 노드의 작업 키마다 가장 최근 배포의 것
+  하나와 가장 최근 dry-run 의 것 하나만 남긴다. 다시 실행과 rollback 은 기록된 요청으로 새 배포를 만들어 stage 를 새로 쓰므로 지난
+  폴더가 필요 없다. 밀려난 폴더와 내린 배포의 폴더는 배포가 끝날 때, 내릴 때, 기동할 때 지우고 기록의 `stageDir` 를 비운다. 기록이
+  가리키는 폴더만 지운다. 기록을 메모리에만 두면(`AIAPP_DEPLOYMENT_STORE_FILE` 이 빔) 재기동 전 폴더는 남는다. 배포 기록의 노드 결과에
   작업 키(`workKey`)와 노드 폴더(`nodeDir`)를 남긴다.
 - docker compose 프로젝트 이름에는 `.` 을 쓸 수 없어서, 응용 이름에 `.` 을 쓸 수 없다. 업로드에서 거절하고, 배포 요청
   단계에서도 다시 거절한다.
@@ -367,10 +385,10 @@ Qwen3-VL-8B-Instruct `image-text-to-text` BF16, Ministral-3-8B-Instruct-2512 FP8
 | vm1 에 글을 생성하는 LLM 이 없다 | 임베딩 모델은 검색용 벡터만 만든다. "관광지·맛집 정보 추출" 은 생성 LLM 이 필요하다. vm1 에 생성 모델을 더 두거나 vm2 를 불러야 한다 |
 | vm2 의 이미지 생성 | Qwen3-VL 은 이미지를 읽고 글을 쓰는 모델이라 이미지를 만들지 못한다. 이미지 생성 모델(예: Stable Diffusion·FLUX + ComfyUI)이 따로 필요하다 |
 | vm3 모델의 입력 | ETRI 는 "LLM" 으로 소개했지만 HF 아키텍처가 `Mistral3ForConditionalGeneration` 이라 이미지 입력도 받는 것으로 보인다. 시드에는 `text`, `image` 로 넣고 확인이 필요하다고 남긴다 |
-| 서빙 포트의 출처 제한이 없다 | AI-App 은 배포가 성공하면 노드 보안 그룹에 서빙 포트를 `0.0.0.0/0` 으로 열고, 내릴 때 닫지 않는다. vLLM 은 API 키로 `/v1` 을 막지만 Ollama 와 응용은 인증이 없다 |
+| 서빙 포트의 출처 제한이 없다 | AI-App 은 배포가 성공하면 노드 보안 그룹에 서빙 포트를 `0.0.0.0/0` 으로 열고, 내릴 때 닫지 않는다. vLLM 은 `/health`·`/metrics` 말고는 API 키로 막지만 Ollama 와 응용은 인증이 없다 |
 | Semaphore 는 깨진 키에 panic 한다 | Semaphore v2.12.17 은 형식이 깨진 SSH 키를 등록할 때 거절하지 않고, 그 키를 쓰는 태스크에서 프로세스 전체가 panic("close of nil channel", `pkg/ssh/agent.go`)으로 죽는다. 우리는 PEM 개인키 블록인지 먼저 검사해 막는다(`internal/semaphore/run.go` `CheckPrivateKey`). PEM 블록 안의 키 내용까지는 검사하지 않는다 |
 | 큰 모델은 시간 상한에 걸릴 수 있다 | 태스크 하나의 상한이 `AIAPP_SEMAPHORE_TIMEOUT` 기본 30분이고, Ollama 모델 pull 대기 `wait_timeout` 기본 1800초도 30분이다. vLLM 은 `/health` 가 가중치를 다 받은 뒤 응답하는데 `compose-up` 의 헬스 대기는 10초 간격 60번(약 10분)이다. 큰 모델을 처음 받는 노드는 이 상한들에 걸릴 수 있다 |
-| compose env 가 평문으로 남는다 | 배포 요청의 `env`(예 `HF_TOKEN`)와 vLLM API 키가 배포 기록(`AIAPP_DEPLOYMENT_STORE_FILE`), 배포·제어 아카이브, 공유 저장소의 `.env`, 노드의 `.env` 에 평문으로 남는다. `app.envFrom` 을 쓰면 배포 기록에는 이름만 남지만 `.env` 에는 값이 들어간다 |
+| compose env 가 평문으로 남는다 | 배포 요청의 `env`(예 `HF_TOKEN`)와 vLLM API 키가 배포 기록(`AIAPP_DEPLOYMENT_STORE_FILE`), 배포·제어 아카이브, 공유 저장소의 `.env`(배포를 내리거나 다음 배포가 바꾸면 지워짐), 노드의 `.env` 에 평문으로 남는다. `app.envFrom` 을 쓰면 배포 기록에는 이름만 남지만 `.env` 에는 값이 들어간다 |
 | 실측하지 못한 경로 | `install-docker` 가 docker 를 처음부터 까는 분기는 RHEL 9·Amazon Linux 2023(aws)과 AlmaLinux 9(azure) 실제 VM 에서 확인했고, Ubuntu·Debian·Fedora·Oracle Linux·CentOS Stream 은 실제 VM 에서 돌지 않았다(Ubuntu·Debian 은 컨테이너로만 확인) |
 | CB-Tumblebug 이 만든 aws RHEL 계열 VM 에 `cb-user` 가 없다 | cb-spider 의 사용자 생성이 `useradd -G sudo` 라 `sudo` 그룹이 없는 이미지에서 실패한다. AI-App 은 노드가 `cb-user` 를 거절하면 이미지 기본 사용자를 찾아 써서 피해 간다(4.1). 이미지 OS 가 표에 없거나 기본 사용자가 표와 다르면 `targets[].sshUser` 로 줘야 한다. 고칠 곳은 cb-spider 다 |
 | 엔진 대기 상한이 AI-App 쪽 상한보다 짧다 | 엔진의 대기 단계는 `AIAPP_HEALTH_TIMEOUT` 기본 15분에서 멈추는데, AI-App 은 노드마다 `install-docker` 와 `compose-up` 을 각각 최대 30분(`AIAPP_SEMAPHORE_TIMEOUT`)까지 돌린다. 엔진 실행은 실패로 끝났는데 배포는 나중에 성공하는 일이 생긴다 |

@@ -154,6 +154,14 @@ type Service struct {
 
 	// locks keeps two deployments off the same placement of a node at once.
 	locks placementLocks
+	// stageMu keeps two cleanings of the stage apart.
+	stageMu sync.Mutex
+
+	// nodeTimeout and listTimeout are endpointNodeTimeout and
+	// endpointListTimeout; tests shorten them.
+	nodeTimeout, listTimeout time.Duration
+	// spawn starts the work a request was accepted for; tests run it at once.
+	spawn func(work func())
 }
 
 // NewService builds a Service. archive may be nil.
@@ -166,10 +174,19 @@ func NewService(tb Tumblebug, runner Runner, models *modelcat.Store, apps *appst
 		opts.SSHProber = NewSSHProber(sshProbeTimeout)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{
+	s := &Service{
 		tb: tb, runner: runner, models: models, apps: apps, store: store, archive: archiveStore,
 		opts: opts, ctx: ctx, cancel: cancel,
+		nodeTimeout: endpointNodeTimeout, listTimeout: endpointListTimeout,
+		spawn: func(work func()) { go work() },
 	}
+	if err := closeStageRoot(opts.StageRoot); err != nil {
+		log.Warn().Err(err).Str("dir", opts.StageRoot).
+			Msg("Other accounts of the host may read the stage folder, which holds env values and API keys")
+	}
+	s.cleanStages()
+	s.cleanLeftovers()
+	return s
 }
 
 // DryRun reports whether deployments stop after placing their files.
@@ -180,10 +197,14 @@ type plan struct {
 	model    *model.Model
 	artifact *model.Artifact
 	runtime  *model.RuntimeProfile
-	// appDir is the application version folder in the application store.
+	// app is the application version, and appDir its folder in the
+	// application store.
+	app    *model.AppVersion
 	appDir string
-	// appPorts are the ports the application version was uploaded with.
-	appPorts []int
+	// appSnapshot is the copy of the application files every node gets, and
+	// appErr why it could not be made (see snapshotApp).
+	appSnapshot string
+	appErr      error
 	// place is where the deployment lands on every node.
 	place placement
 	// apiKeys are the API keys of the runtime on each target, by target
@@ -273,17 +294,23 @@ func (s *Service) create(ctx context.Context, req model.NodeDeploymentReq, appro
 	log.Info().Str("deploymentId", id).Str("type", req.Type).Int("targets", len(req.Targets)).
 		Bool("dryRun", s.opts.DryRun).Msg("Accepted node deployment")
 
+	if p.app != nil {
+		p.appSnapshot = filepath.Join(s.opts.StageRoot, id, appSnapshotDir)
+		p.appErr = snapshotApp(s.opts.StageRoot, p.appDir, p.appSnapshot, p.app)
+	}
 	if s.opts.DryRun {
 		s.execute(ctx, id, p)
 		return s.Get(ctx, id)
 	}
 
+	// Read before the work starts, which may end before this returns.
+	accepted, err := s.Get(ctx, id)
 	s.wg.Add(1)
-	go func() {
+	s.spawn(func() {
 		defer s.wg.Done()
 		s.execute(s.ctx, id, p)
-	}()
-	return s.Get(ctx, id)
+	})
+	return accepted, err
 }
 
 func (s *Service) existingSubmission(req model.NodeDeploymentReq) (*model.NodeDeployment, error) {
@@ -302,7 +329,7 @@ func (s *Service) existingSubmission(req model.NodeDeploymentReq) (*model.NodeDe
 	if !bytes.Equal(stored, proposed) {
 		return nil, &model.ValidationError{Message: "submission ID is bound to a different deployment request"}
 	}
-	withoutOutput(d)
+	hideSubmitted(d)
 	return d, nil
 }
 
@@ -360,7 +387,7 @@ func (s *Service) resolve(ctx context.Context, req *model.NodeDeploymentReq) (*p
 		if err != nil {
 			return nil, err
 		}
-		return &plan{appDir: dir, appPorts: v.Ports, place: place}, nil
+		return &plan{app: v, appDir: dir, place: place}, nil
 	}
 
 	inf := *req.Inference
@@ -490,6 +517,7 @@ func (s *Service) execute(ctx context.Context, id string, p *plan) {
 		d.Status = final.Status
 		d.FinishedAt = &now
 	})
+	s.cleanStages()
 	log.Info().Str("deploymentId", id).Str("status", final.Status).Msg("Node deployment ended")
 }
 
@@ -644,7 +672,7 @@ func (s *Service) deployNode(ctx context.Context, id string, idx int, req *model
 	}
 
 	base := semaphore.RunSpec{
-		Name: shortID(id) + "-" + access.CSP + "-" + target.NodeID,
+		Name: runName(id, "", access.CSP, target.NodeID),
 		Host: access.Host, Port: access.Port, User: sshUser, PrivateKey: access.PrivateKey,
 	}
 	var steps []semaphore.RunSpec
@@ -686,18 +714,24 @@ func (s *Service) deployNode(ctx context.Context, id string, idx int, req *model
 		fail(errors.New("the placement changed after the deployment was approved"))
 		return
 	}
+	// Deployments take the lock in the order they get here, not the order they
+	// were made in. The latest one made decides what the node serves, here and
+	// in Endpoints and Remove, so one that comes late leaves the node alone.
+	if d, ok := s.store.Get(id); ok {
+		if later := s.laterOn(d, target, p.place.WorkKey, tookWorkKey); later != "" {
+			fail(fmt.Errorf("deployment %s of the same work key, made after this one, already ran on the node; nothing was run", later))
+			return
+		}
+	}
 	for _, spec := range steps {
 		if err := s.runStep(ctx, id, idx, spec); err != nil {
 			fail(err)
 			return
 		}
 	}
-	s.updateNode(id, idx, func(n *model.NodeDeployResult) {
-		n.GPUCheck = gpuCheckEvidence(n.Steps)
-		if len(ports) > 0 {
-			setPhase(n, PhaseOpeningPorts, time.Now().UTC())
-		}
-	})
+	if len(ports) > 0 {
+		s.setPhase(id, idx, PhaseOpeningPorts)
+	}
 	s.openNodePorts(ctx, id, idx, target.NsID, node, ports)
 	s.finishNode(id, idx, model.NodeDeployRunning, "")
 	logger.Info().Msg("Node deployment succeeded")
@@ -818,6 +852,10 @@ func (s *Service) runStep(ctx context.Context, id string, idx int, spec semaphor
 				st.CurrentTask = task
 			}
 			st.CleanupErrors = result.CleanupErrors
+			// Read here, while the step still holds its output.
+			if err == nil && result.Succeeded() && spec.Playbook == PlaybookComposeUp {
+				n.GPUCheck = gpuCheckEvidence(n.Steps[stepIdx : stepIdx+1])
+			}
 		}
 		if err != nil {
 			st.Error = err.Error()
@@ -853,9 +891,6 @@ func (s *Service) decideGPU(ctx context.Context, req *model.NodeDeploymentReq, n
 // stage places the files of one node and returns the rendered compose file of
 // an inference service.
 func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDeployTarget, req *model.NodeDeploymentReq, p *plan, gpu bool, apiKey string) (string, error) {
-	if !filepath.IsAbs(s.opts.StageRoot) {
-		return "", fmt.Errorf("stage root %q is not an absolute path", s.opts.StageRoot)
-	}
 	if _, err := os.Stat(dir); err == nil {
 		return "", fmt.Errorf("stage folder %q already exists", dir)
 	}
@@ -864,14 +899,17 @@ func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDe
 	}
 
 	if req.Type == model.NodeDeployTypeApp {
+		if p.appErr != nil {
+			return "", p.appErr
+		}
 		env, err := s.applicationEnv(ctx, target, req.App)
 		if err != nil {
 			return "", err
 		}
-		if err := stageApp(p.appDir, dir); err != nil {
+		if err := stageApp(p.appSnapshot, dir); err != nil {
 			return "", err
 		}
-		if err := checkStagedApp(dir, req, p.appPorts); err != nil {
+		if err := checkStagedApp(dir, req, p.app.Ports); err != nil {
 			return "", err
 		}
 		if err := writeStageFile(filepath.Join(dir, EnvFile), envFileContent(id, env), stageFilePerm); err != nil {
@@ -886,6 +924,11 @@ func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDe
 	}
 	if err := writeStageFile(filepath.Join(dir, ComposeFile), []byte(rendered), stageFilePerm); err != nil {
 		return "", err
+	}
+	if apiKey != "" {
+		if err := writeStageFile(filepath.Join(dir, compose.APIKeyFile), compose.APIKeyMiddleware, stageFilePerm); err != nil {
+			return "", err
+		}
 	}
 	if err := writeStageFile(filepath.Join(dir, EnvFile), envFileContent(id, req.Inference.Env), stageFilePerm); err != nil {
 		return "", err
@@ -1045,7 +1088,7 @@ func (s *Service) Get(ctx context.Context, id string) (*model.NodeDeployment, er
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	withoutOutput(d)
+	hideSubmitted(d)
 	return d, nil
 }
 
@@ -1082,7 +1125,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) []model.NodeDeplo
 		if !filter.matches(&d) {
 			continue
 		}
-		withoutOutput(&d)
+		hideSubmitted(&d)
 		list = append(list, d)
 	}
 	return list
@@ -1090,7 +1133,10 @@ func (s *Service) List(ctx context.Context, filter ListFilter) []model.NodeDeplo
 
 // Logs reads the task output of every node of a deployment.
 func (s *Service) Logs(ctx context.Context, id string) (*model.NodeDeploymentLogs, error) {
-	d, ok := s.store.Get(id)
+	d, ok, err := s.store.GetWithOutput(id)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -1105,15 +1151,15 @@ func (s *Service) Logs(ctx context.Context, id string) (*model.NodeDeploymentLog
 	return out, nil
 }
 
-func withoutOutput(d *model.NodeDeployment) {
+// hideSubmitted takes the API key and the compose file, which holds it, out of
+// the record of an approved submission.
+func hideSubmitted(d *model.NodeDeployment) {
+	if d.Request.Submission == nil {
+		return
+	}
 	for i := range d.Nodes {
-		if d.Request.Submission != nil {
-			d.Nodes[i].APIKey = ""
-			d.Nodes[i].Compose = ""
-		}
-		for j := range d.Nodes[i].Steps {
-			d.Nodes[i].Steps[j].Output = nil
-		}
+		d.Nodes[i].APIKey = ""
+		d.Nodes[i].Compose = ""
 	}
 }
 

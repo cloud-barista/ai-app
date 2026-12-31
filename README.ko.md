@@ -155,6 +155,8 @@ compose 에 CB-Tumblebug 은 **들어 있지 않습니다.** 컨테이너는 이
 
 Docker 없이도 띄울 수 있습니다(`cp conf/template-setup.env conf/setup.env` 후 `make run-app`). 이때는 Semaphore 가
 `deploy/ansible` 과 AI-App 과 같은 stage 폴더(`AIAPP_STAGE_ROOT`)를 같은 절대경로로 봐야 합니다. compose 파일이 이것을 맞춰 줍니다.
+stage 에는 env 값과 API 키가 들어가므로 AI-App 은 자기 그룹에만 엽니다. Semaphore 를 그 그룹으로 띄웁니다(예: AI-App 을 내 계정으로 띄웠으면
+`docker run --group-add $(id -g) ...`). 안 그러면 모든 배포가 `Check that Semaphore can read the staged files` 에서 실패합니다.
 
 ## CB-Tumblebug 과 함께 쓰기
 
@@ -217,7 +219,7 @@ API 는 두 층이고 부르는 쪽이 다릅니다.
 | 층 | 주소 | 인증 |
 |---|---|---|
 | 관리 API | `http://<AI-App 호스트>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (준비 상태, 콘솔, Swagger 는 열려 있음) |
-| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환) | vLLM: `/v1/*` 에 `Authorization: Bearer <apiKey>` (없으면 401, `/health` 는 열림). 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama: 없음 (API 키 기능이 없음) |
+| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환) | vLLM: 모든 경로에 `Authorization: Bearer <apiKey>` (없으면 401). vLLM 이 스스로는 막지 않는 `/invocations`·`/pooling` 등도 포함이고 `/health` 와 `/metrics` 만 열림. 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama: 없음 (API 키 기능이 없음) |
 | 응용 | `http://<노드>:<포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체 로그인 |
 
 ## API
@@ -359,10 +361,10 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_SEMAPHORE_URL` | (compose: `http://semaphore:3000`) | Semaphore API |
 | `AIAPP_SEMAPHORE_USERNAME` / `_PASSWORD` 또는 `AIAPP_SEMAPHORE_TOKEN` | | Semaphore 로그인 |
 | `AIAPP_SEMAPHORE_UI_URL` | | 브라우저가 닿는 Semaphore 주소. 기록에 `taskUrl` 링크가 붙음 |
-| `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | 배포 파일을 두는 곳. Semaphore 도 같은 절대경로로 봐야 함 |
+| `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | 배포 파일을 두는 곳. Semaphore 도 같은 절대경로로 봐야 함. 노드의 런타임·응용마다 최근 배포와 최근 dry-run 의 것만, 내릴 때까지 남음 |
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | 노드 보안 그룹에 서빙 포트를 엶 |
 | `AIAPP_MODEL_STORE_FILE` | (비면 메모리) | 모델 카탈로그를 저장하는 JSON 파일 |
-| `AIAPP_DEPLOYMENT_STORE_FILE` | (비면 메모리) | 배포 기록을 저장하는 JSON 파일 |
+| `AIAPP_DEPLOYMENT_STORE_FILE` | (비면 메모리) | 배포 기록을 저장하는 JSON 파일. playbook 로그는 그 옆 `<이름>-logs/` 폴더에 둠 |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | 업로드한 응용 |
 | `AIAPP_CATALOG_SYNC_ENABLED` | `true` | 기동할 때와 `AIAPP_CATALOG_SYNC_INTERVAL`(`24h`)마다 공개 출처에서 모델 카탈로그 수집 |
 
@@ -446,6 +448,13 @@ App = `ai-app-server`, Engine = `ai-automation-engine`, Rec = `mock-partner-reco
 | 런타임 이름을 쓰기 전 형식의 모델 카탈로그 파일 (`AIAPP_MODEL_STORE_FILE`, compose 에서는 `./container-volume/catalog/models.json`) | 기동 실패: `model catalog ... is in the format before runtimes` | 파일을 지움. 기본 모델 3개가 다시 들어옴. 직접 등록한 모델은 `runtimes[].runtimeId` 형식으로 다시 등록 |
 | `type: model-service` 배포 기록 | 목록에는 있지만 `?type=inference` 와 `GET /aiapp/endpoints` 에서 빠짐 | 같은 노드·런타임에 `type: inference` 로 다시 배포하면 옛 컨테이너를 바꿈 |
 | `version` 이 없는 배포 기록 파일 (`running` 이 진행 중, `succeeded` 가 완료이던 형식) | 읽을 때 `running` 은 `deploying`(그 뒤 `interrupted`), `succeeded` 는 `running` 으로 바뀜 | `?status=succeeded` 대신 `?status=running` 으로 거름 |
+
+2026-12-31 전 빌드에서 올라오고 `docker-compose.yml` 의 것이 아닌 별도 Semaphore 를 쓸 때: stage 폴더를 이제 모든 계정이 읽지는 못합니다.
+Semaphore 에 AI-App 의 그룹을 줍니다(위 실제 노드 배포 절). 노드의 `/opt/aiapp/<작업 키>` 에 있는 `.env` 와 `docker-compose.yml` 은 다음 배포부터
+root 만 읽습니다. 볼 때는 `sudo` 를 씁니다.
+
+2026-12-31 전 빌드가 배포한 vLLM 은 `/invocations`, `/pooling`, `/score`, `/rerank` 등 `/v1` 밖의 경로를 여전히 API 키 없이 답합니다.
+다시 배포하면 닫히고 키는 그대로입니다. 그런 경로나 `/ping`, `/version` 을 키 없이 부르던 클라이언트는 키를 보내야 합니다.
 
 ## 개발
 

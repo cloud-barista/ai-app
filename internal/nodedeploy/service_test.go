@@ -435,8 +435,8 @@ func TestInferenceDeploymentSucceeds(t *testing.T) {
 	}
 	for _, p := range []string{wantDir, filepath.Join(wantDir, ComposeFile), filepath.Join(wantDir, EnvFile)} {
 		info, err := os.Stat(p)
-		if err != nil || info.Mode().Perm()&0o004 == 0 {
-			t.Errorf("%s mode = %v, %v; Semaphore runs as another user and must read it", p, info.Mode(), err)
+		if err != nil || info.Mode().Perm()&0o047 != 0o040 {
+			t.Errorf("%s mode = %v, %v; Semaphore reads it through the group, and no other account may", p, info.Mode(), err)
 		}
 	}
 
@@ -1053,10 +1053,7 @@ func TestCloudNameOutsideThePatternIsRefused(t *testing.T) {
 		t.Errorf("status = %q, vm1 = %q", d.Status, d.Nodes[1].Status)
 	}
 	// Only vm1's folder exists under the deployment, and nothing above the root.
-	entries, _ := os.ReadDir(filepath.Join(f.stage, d.ID))
-	if len(entries) != 1 || entries[0].Name() != "aws-vm1" {
-		t.Errorf("stage folders = %v", entries)
-	}
+	wantStage(t, f, d.ID+"/aws-vm1")
 	if _, err := os.Stat(filepath.Join(filepath.Dir(f.stage), "tmp")); err == nil {
 		t.Error("a folder was created outside the stage root")
 	}
@@ -1214,6 +1211,12 @@ func TestSamePlacementOfANodeRunsOneDeploymentAtATime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The second is made once the first holds the node; one that got there
+	// before the first would keep it from running at all.
+	deadline := time.Now().Add(2 * time.Second)
+	for f.runner.count() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	second, err := f.svc.Create(context.Background(), modelReq("vm1"))
 	if err != nil {
 		t.Fatal(err)
@@ -1221,10 +1224,6 @@ func TestSamePlacementOfANodeRunsOneDeploymentAtATime(t *testing.T) {
 	// Each deployment runs install-gpu-driver, install-docker and compose-up
 	// (vm1 has a GPU spec). While the runner
 	// holds every run, only one deployment may have started its steps.
-	deadline := time.Now().Add(2 * time.Second)
-	for f.runner.count() < 1 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
 	time.Sleep(50 * time.Millisecond)
 	if n := f.runner.count(); n != 1 {
 		t.Errorf("%d runs started while the first deployment holds the node, want 1", n)
@@ -1374,6 +1373,13 @@ func TestVLLMDeploymentGetsAnAPIKeyInItsEnvironment(t *testing.T) {
 	staged, err := os.ReadFile(filepath.Join(vm1.StageDir, ComposeFile))
 	if err != nil || !strings.Contains(string(staged), vm1.APIKey) {
 		t.Errorf("staged compose = %v, want the key", err)
+	}
+	middleware, err := os.ReadFile(filepath.Join(vm1.StageDir, compose.APIKeyFile))
+	if err != nil || string(middleware) != string(compose.APIKeyMiddleware) {
+		t.Errorf("staged middleware = %v, want the file the compose file mounts", err)
+	}
+	if list, err := os.ReadFile(filepath.Join(vm1.StageDir, ManifestFile)); err != nil || !strings.Contains(string(list), compose.APIKeyFile+"\n") {
+		t.Errorf("staged file list = %q, %v, want the middleware in it", list, err)
 	}
 
 	f.runner.mu.Lock()
