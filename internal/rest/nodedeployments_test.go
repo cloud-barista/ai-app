@@ -119,6 +119,7 @@ func newNodeDeployServer(t *testing.T, dryRun bool) (*Server, *countingRunner, *
 
 func sendNodeJSON(s *Server, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = testHost
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.echo.ServeHTTP(rec, req)

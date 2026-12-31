@@ -53,6 +53,7 @@ func TestEngineRoutes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
 		if tc.auth != "" {
 			req.Header.Set("Authorization", tc.auth)
 		}
@@ -83,14 +84,14 @@ func TestEngineProxyKeepsThePath(t *testing.T) {
 
 	s := NewAppServer(&config.Config{Engine: config.EngineConfig{URL: engineSrv.URL}}, AppDependencies{Tools: tools.NewRegistry(true)})
 	rec := httptest.NewRecorder()
-	s.echo.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/aiapp/engine/workflows/deploy?ns=lab", strings.NewReader(`{}`)))
+	s.echo.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://"+testHost+"/aiapp/engine/workflows/deploy?ns=lab", strings.NewReader(`{}`)))
 	if rec.Code != http.StatusOK || gotPath != "/aiapp/engine/workflows/deploy" || gotQuery != "ns=lab" {
 		t.Errorf("forwarded %d path=%q query=%q", rec.Code, gotPath, gotQuery)
 	}
 
 	engineSrv.Close()
 	rec = httptest.NewRecorder()
-	s.echo.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/aiapp/engine/card", nil))
+	s.echo.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://"+testHost+"/aiapp/engine/card", nil))
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "Automation engine is not reachable") {
 		t.Errorf("engine down: %d %s", rec.Code, rec.Body.String())
 	}

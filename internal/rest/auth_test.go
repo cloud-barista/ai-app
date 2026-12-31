@@ -18,6 +18,10 @@ import (
 
 const testToken = "s3cret"
 
+// testHost is the Host of the test requests. httptest.NewRequest gives
+// example.com, which a server without a token does not answer to.
+const testHost = "localhost:8090"
+
 // newTestServers starts a stand-in for the partner natural language agent
 // behind httptest and builds an AI-App server that forwards to it, both
 // requiring token.
@@ -62,6 +66,7 @@ func do(s *Server, method, path, auth string) *httptest.ResponseRecorder {
 		body = strings.NewReader("")
 	}
 	req := httptest.NewRequest(method, path, body)
+	req.Host = testHost
 	req.Header.Set("Content-Type", "application/json")
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
@@ -73,6 +78,7 @@ func do(s *Server, method, path, auth string) *httptest.ResponseRecorder {
 
 func postJSON(s *Server, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Host = testHost
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.echo.ServeHTTP(rec, req)

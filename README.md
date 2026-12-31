@@ -376,6 +376,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 |---|---|---|
 | `AIAPP_SERVER_PORT` | `8090` | AI-App port |
 | `AIAPP_AUTH_TOKEN` | (empty: auth off) | Bearer token for every route except readiness, console and Swagger. Give AI-App, the engine and the NL agent the same value |
+| `AIAPP_ALLOWED_HOSTS` | | With auth off, the DNS names AI-App and the engine are opened with, comma separated. IP addresses, `localhost` and names without a dot need no entry |
 | `AIAPP_TUMBLEBUG_BASE_URL` | `http://localhost:1323/tumblebug` | CB-Tumblebug |
 | `AIAPP_TUMBLEBUG_USERNAME` / `_PASSWORD` | | CB-Tumblebug basic auth |
 | **`AIAPP_TUMBLEBUG_DRY_RUN`** | **`true`** | Write gate. `false` lets deployments and node control change real nodes |
@@ -402,6 +403,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_KHU_REC_ADDR` | `127.0.0.1:8094` | Rec | Address Kyung Hee's infra recommender listens on |
 | `AIAPP_APP_MCP_URL` | `http://127.0.0.1:8090/aiapp/mcp` | Engine | AI-App MCP server the engine uses |
 | `AIAPP_AUTH_TOKEN` | | App, Engine, NL | Bearer token for every route except readiness, console and Swagger. Empty turns auth off: whoever reaches the port can then use every route, registering or removing the Docker Hub account included. Set it on any host that is not for development only |
+| `AIAPP_ALLOWED_HOSTS` | | App, Engine | Comma separated host names, without scheme or port. With auth off, a request is answered only when its `Host` is an IP address, `localhost`, `*.localhost`, a name without a dot (a compose service), `host.docker.internal` or a name listed here; any other gets `403`, so that a web page whose name is re-pointed at this address cannot use the API. With or without auth, a write request from a page of another site gets `403`. A proxy that serves the console over plain HTTP and changes the `Host` makes the console look like one: list the name the console is opened with here |
 | `AIAPP_APP_TOKEN` | | Engine, NL | Token the engine sends to the AI-App MCP server |
 | `AIAPP_ENGINE_APPROVAL_TOKEN` | | App, Engine | Token of the AI-Ops approval MCP only. Empty turns the approval paths off. Needs `AIAPP_AUTH_TOKEN` set to a different value |
 | `AIAPP_ENGINE_APPLY_ENABLED` | `false` | Engine | Exposes the tools that really apply an approved revision; needs the approval token |

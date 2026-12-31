@@ -22,6 +22,10 @@ const envPrefix = "AIAPP"
 // rule internal/recommend registers names under.
 var recommenderNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
+// hostNamePattern is what an entry of AIAPP_ALLOWED_HOSTS may look like, in
+// lower case.
+var hostNamePattern = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$`)
+
 // DefaultTumblebugBaseURL is where the service looks for CB-Tumblebug when
 // nothing says otherwise.
 //
@@ -67,6 +71,10 @@ type Config struct {
 // ServerConfig holds the HTTP settings of the AI-App service.
 type ServerConfig struct {
 	Port int
+	// AllowedHosts are the names, beside those no other site can have, this
+	// process answers to while authentication is off (AIAPP_ALLOWED_HOSTS, a
+	// comma separated list). The engine reads them too.
+	AllowedHosts []string
 }
 
 // TumblebugConfig holds CB-Tumblebug connection settings.
@@ -325,6 +333,7 @@ func Load() (*Config, error) {
 	// AutomaticEnv only resolves keys that viper already knows about.
 	for _, key := range []string{
 		"server.port",
+		"allowed_hosts",
 		"tumblebug.base_url",
 		"tumblebug.username",
 		"tumblebug.password",
@@ -380,7 +389,8 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		Server: ServerConfig{
-			Port: v.GetInt("server.port"),
+			Port:         v.GetInt("server.port"),
+			AllowedHosts: splitList(strings.ToLower(v.GetString("allowed_hosts"))),
 		},
 		Tumblebug: TumblebugConfig{
 			BaseURL:          strings.TrimRight(v.GetString("tumblebug.base_url"), "/"),
@@ -475,6 +485,12 @@ func Load() (*Config, error) {
 func (c *Config) validate() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port: %d", c.Server.Port)
+	}
+	for _, name := range c.Server.AllowedHosts {
+		if !hostNamePattern.MatchString(name) {
+			return fmt.Errorf("%s_ALLOWED_HOSTS must be a comma separated list of host names "+
+				"without scheme, port, path or wildcard, got %q", envPrefix, name)
+		}
 	}
 	if c.Tumblebug.BaseURL == "" {
 		return fmt.Errorf("%s_TUMBLEBUG_BASE_URL must not be set to an empty value", envPrefix)

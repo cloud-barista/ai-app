@@ -253,6 +253,10 @@ Authorization: Bearer <토큰>
 - 토큰 없이 열리는 경로: `GET /aiapp/readyz`, `GET /aiapp/ui`(운영자 콘솔), `/aiapp/api/*`(Swagger UI), `/aiapp/engine/readyz`, `/aiapp/partner/nl/readyz`.
 - 토큰이 틀리거나 없으면 `401 {"message":"Unauthorized"}` 입니다.
 - `AIAPP_AUTH_TOKEN` 이 비어 있으면 인증이 꺼집니다(기동 로그가 경고).
+- 인증이 꺼져 있으면 `Host` 가 IP 주소, `localhost`, 점 없는 이름, `host.docker.internal` 일 때만 답합니다. DNS 이름(`aiapp.example.com` 같은)으로
+  부르려면 `AIAPP_AUTH_TOKEN` 을 정하거나 `AIAPP_ALLOWED_HOSTS` 에 그 이름을 적습니다. 아니면 `403` 이고, 본문에 고칠 설정이 나옵니다. `readyz` 는 어느 이름으로도 답합니다.
+- 다른 사이트의 웹 페이지가 브라우저로 보낸 쓰기 요청은 인증과 상관없이 `403` 입니다. `curl`, MCP 클라이언트, 서버에서 부르는 요청은 해당하지 않습니다.
+  브라우저의 요청을 그대로 넘기는 프록시를 평문 HTTP 로 두고 `Host` 를 바꾸면 콘솔도 여기에 걸립니다. 브라우저 주소창의 이름을 `AIAPP_ALLOWED_HOSTS` 에 적습니다.
 
 Swagger UI: `http://<AI-App 호스트>:8090/aiapp/api/index.html`. 모든 필드의 설명이 거기 있습니다.
 
@@ -270,9 +274,11 @@ Swagger UI: `http://<AI-App 호스트>:8090/aiapp/api/index.html`. 모든 필드
 | `202` | 배포·내리기를 받았고 뒤에서 진행 중. 본문은 그 시점의 기록 (`pending` 또는 `removing`) |
 | `400` | 요청 형식이 틀림 (필드 누락, 이름 규칙 위반, `targets[].sshUser` 규칙 위반, env 이름·값 규칙 위반, 숫자가 아닌 포트) |
 | `401` | 토큰 없음·틀림 |
+| `403` | 인증이 꺼진 AI-App 을 허용하지 않은 이름으로 부름, 다른 사이트의 웹 페이지가 보낸 쓰기 요청 (5절) |
 | `404` | 없는 모델·아티팩트·런타임·응용·배포, `POST /deployments` 의 대상 노드가 CB-Tumblebug 에 없음 (메시지에 `nsId/infraId/nodeId`) |
 | `409` | 아직 진행 중(`pending`·`deploying`)이거나 내리는 중(`removing`)인 배포를 `DELETE` |
 | `413` | 응용 업로드가 상한(`AIAPP_APP_UPLOAD_MAX_BYTES`, 기본 256 MiB)을 넘음 |
+| `415` | `POST /aiapp/engine/workflows/*` 본문의 `Content-Type` 이 `application/json` 이 아님 |
 | `422` | `kind: k8s` 대상(자리만 있음), 그 런타임이 못 읽는 아티팩트 |
 | `500` | 기록·파일 저장 실패, 추천 구현이 카탈로그에 없는 후보를 돌려줌 |
 | `501` | 추천 구현이 설정되지 않음 (`/aiapp/recommendations/*`, 지금은 항상) |

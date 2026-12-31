@@ -102,7 +102,7 @@ func NewAppServer(cfg *config.Config, deps AppDependencies) *Server {
 			open = append(open, BasePath+approvedSubmissionPath)
 		}
 	}
-	e := newEcho(cfg.Auth.Token, open...)
+	e := newEcho(cfg, open...)
 	g := e.Group(BasePath)
 	g.GET("/readyz", RestGetReadyz)
 	g.GET("/status", handler.RestGetStatus)
@@ -217,7 +217,7 @@ func NewEngineServer(cfg *config.Config, deps EngineDependencies) *Server {
 	if approvedEnabled {
 		open = append(open, BasePath+approvedDeploymentPath)
 	}
-	e := newEcho(cfg.Auth.Token, open...)
+	e := newEcho(cfg, open...)
 	g := e.Group(BasePath)
 	g.GET("/readyz", RestGetReadyz)
 	g.GET("/engine/readyz", RestGetReadyz)
@@ -238,15 +238,17 @@ func NewEngineServer(cfg *config.Config, deps EngineDependencies) *Server {
 	return &Server{echo: e, port: cfg.Engine.Port}
 }
 
-// newEcho builds an Echo instance that requires token on every route but the
-// open ones; see RequireBearer.
-func newEcho(token string, extraOpen ...string) *echo.Echo {
+// newEcho builds an Echo instance that refuses requests other sites make
+// through a browser, see guardBrowser, and requires the configured token on
+// every route but the open ones, see RequireBearer.
+func newEcho(cfg *config.Config, extraOpen ...string) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
-	e.Use(RequireBearer(token, extraOpen...))
+	e.Use(guardBrowser(cfg))
+	e.Use(RequireBearer(cfg.Auth.Token, extraOpen...))
 	return e
 }
 

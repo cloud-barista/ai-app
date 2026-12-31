@@ -65,6 +65,7 @@ func postMultipart(t *testing.T, s *Server, parts ...part) *httptest.ResponseRec
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/aiapp/apps", &body)
+	req.Host = testHost
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	rec := httptest.NewRecorder()
 	s.echo.ServeHTTP(rec, req)
@@ -185,6 +186,7 @@ func TestAppBundleUploadRefusals(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/aiapp/apps", strings.NewReader(`{"name":"dify"}`))
+	req.Host = testHost
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.echo.ServeHTTP(rec, req)
