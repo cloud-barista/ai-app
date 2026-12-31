@@ -1,11 +1,13 @@
 package rest
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
 	"github.com/rs/zerolog/log"
 
+	"github.com/ish-hcc/ai-agent-proto/internal/archive"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
 )
 
@@ -57,9 +59,12 @@ func (h *Handler) RestGetArchiveRun(c echo.Context) error {
 	runID := c.Param("runId")
 
 	record, err := h.archive.Get(ctx, runID)
-	if err != nil {
-		log.Warn().Err(err).Str("runId", runID).Msg("Failed to get archived run")
+	if errors.Is(err, archive.ErrNotFound) {
 		return c.JSON(http.StatusNotFound, model.SimpleMsg{Message: "Run not found"})
+	}
+	if err != nil {
+		log.Error().Err(err).Str("runId", runID).Msg("Failed to get archived run")
+		return c.JSON(http.StatusInternalServerError, model.SimpleMsg{Message: "Archive lookup failed"})
 	}
 	return c.JSON(http.StatusOK, record)
 }

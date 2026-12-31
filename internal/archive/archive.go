@@ -29,6 +29,9 @@ const (
 	filePerm = 0o640
 )
 
+// ErrNotFound is returned when no record has the asked run ID.
+var ErrNotFound = errors.New("archive record not found")
+
 // Log appends records of one type to a JSON Lines file.
 //
 // JSON Lines keeps the archive append-only and readable with standard tools,
@@ -261,14 +264,14 @@ func (s *Store) List(ctx context.Context, limit int) ([]model.ArchiveRecord, err
 	return s.log.List(limit)
 }
 
-// Get reads one record by run ID.
+// Get reads one record by run ID. It returns ErrNotFound when there is none.
 func (s *Store) Get(ctx context.Context, runID string) (*model.ArchiveRecord, error) {
 	record, found, err := s.log.Find(func(r *model.ArchiveRecord) bool { return r.RunID == runID })
 	if err != nil {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("archive record %q not found", runID)
+		return nil, fmt.Errorf("%w: %q", ErrNotFound, runID)
 	}
 	return record, nil
 }
