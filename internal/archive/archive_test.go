@@ -1,11 +1,13 @@
 package archive
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type record struct {
@@ -92,5 +94,47 @@ func TestAppendCompletesAnUnendedRecord(t *testing.T) {
 	}
 	if got := ids(t, l); !reflect.DeepEqual(got, []int{2, 1}) {
 		t.Errorf("records = %v, want 2 and 1", got)
+	}
+}
+
+// slowRecord holds its decoding up until it is let go.
+type slowRecord struct{ record }
+
+var decoding, letGo chan struct{}
+
+func (r *slowRecord) UnmarshalJSON(b []byte) error {
+	decoding <- struct{}{}
+	<-letGo
+	return json.Unmarshal(b, &r.record)
+}
+
+func TestAppendDoesNotWaitForAReader(t *testing.T) {
+	decoding, letGo = make(chan struct{}, 1), make(chan struct{})
+	l, err := NewLog[slowRecord](t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(slowRecord{record{ID: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan int, 1)
+	go func() {
+		records, _ := l.List(0)
+		read <- len(records)
+	}()
+	<-decoding
+	written := make(chan error, 1)
+	go func() { written <- l.Append(slowRecord{record{ID: 2}}) }()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a write waits until the records are decoded")
+	}
+	close(letGo)
+	if got := <-read; got != 1 {
+		t.Errorf("the reader saw %d records, want the one there when it started", got)
 	}
 }

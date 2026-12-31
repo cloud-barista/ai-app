@@ -160,11 +160,10 @@ type entry[T any] struct {
 	record T
 }
 
+// readAll reads what the file holds at the start. Records are only ever added
+// behind that, so the lock is not held while they are decoded.
 func (l *Log[T]) readAll() ([]entry[T], []Damaged, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	file, err := os.Open(l.path)
+	file, size, err := l.open()
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Nothing archived yet is a normal state, not a failure.
@@ -176,7 +175,7 @@ func (l *Log[T]) readAll() ([]entry[T], []Damaged, error) {
 
 	var records []entry[T]
 	var damaged []Damaged
-	reader := bufio.NewReaderSize(file, 64<<10)
+	reader := bufio.NewReaderSize(io.LimitReader(file, size), 64<<10)
 	for number := 1; ; number++ {
 		line, readErr := reader.ReadBytes('\n')
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -198,8 +197,27 @@ func (l *Log[T]) readAll() ([]entry[T], []Damaged, error) {
 	return records, damaged, nil
 }
 
-// warn logs the damaged lines when their number changed. The caller holds mu.
+// open opens the file to read and tells its size, which is the end of a whole
+// record since no write is in progress.
+func (l *Log[T]) open() (*os.File, int64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	file, err := os.Open(l.path)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
+}
+
+// warn logs the damaged lines when their number changed.
 func (l *Log[T]) warn(damaged []Damaged) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if len(damaged) == l.damaged {
 		return
 	}
