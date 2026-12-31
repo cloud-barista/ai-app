@@ -128,6 +128,9 @@ func (c *Client) Prepare(ctx context.Context) error {
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w: ping %s: %w", ErrUnavailable, c.display, ctx.Err())
+		}
 		log.Warn().Str("endpoint", c.display).Msg("MCP session stopped answering, reconnecting")
 		c.drop(session)
 	}
@@ -190,7 +193,8 @@ func (c *Client) Grade(name string) tools.Grade {
 //
 // A failed call is not retried: a write tool may already have taken effect on
 // the server, so repeating it is not safe. The session is dropped instead, and
-// the next run reconnects.
+// the next run reconnects. A call that failed because ctx ended leaves the
+// session, which other callers use, as it is.
 func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMessage) (any, error) {
 	session := c.current()
 	if session == nil {
@@ -202,7 +206,10 @@ func (c *Client) Call(ctx context.Context, nsID, name string, input json.RawMess
 	}
 	result, err := session.CallTool(WithNamespace(ctx, nsID), &mcp.CallToolParams{Name: name, Arguments: input})
 	if err != nil {
-		c.drop(session)
+		// The session is shared: a caller that gave up says nothing about it.
+		if ctx.Err() == nil {
+			c.drop(session)
+		}
 		return nil, fmt.Errorf("%w: tools/call %s: %s", ErrUnavailable, name, redact.Error(err, c.endpoint))
 	}
 
@@ -303,14 +310,16 @@ func (c *Client) open(ctx context.Context) error {
 	return nil
 }
 
-// drop forgets session, unless another one replaced it.
+// drop forgets session, unless another one replaced it. Closing it waits for
+// the calls of others that are still in progress on it, so nobody waits for
+// that.
 func (c *Client) drop(session *mcp.ClientSession) {
 	c.mu.Lock()
 	if c.session == session {
 		c.session = nil
 	}
 	c.mu.Unlock()
-	_ = session.Close()
+	go func() { _ = session.Close() }()
 }
 
 // textOf joins the text contents of a tool result. The AI-App server returns

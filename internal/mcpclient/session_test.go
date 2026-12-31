@@ -2,10 +2,13 @@ package mcpclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"testing"
 	"time"
+
+	"github.com/ish-hcc/ai-agent-proto/internal/tools"
 )
 
 // silentServer accepts connections and never answers.
@@ -47,5 +50,57 @@ func TestWaitForAConnectionEndsWithTheCaller(t *testing.T) {
 	}
 	if err := <-first; !errors.Is(err, ErrUnavailable) || time.Since(started) > connectTimeout+2*time.Second {
 		t.Errorf("Prepare without a deadline returned %v after %s, want ErrUnavailable after %s", err, time.Since(started), connectTimeout)
+	}
+}
+
+func TestACallerThatGivesUpLeavesTheSessionToOthers(t *testing.T) {
+	registry := tools.NewRegistry(true)
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	for name, handle := range map[string]func(){
+		"slow": func() { started <- struct{}{}; <-release },
+		"fast": func() {},
+	} {
+		registry.Add(tools.Tool{Name: name, Description: name, Grade: tools.GradeWrite,
+			InputSchema: map[string]any{"type": "object"},
+			Handle: func(context.Context, string, json.RawMessage) (any, error) {
+				handle()
+				return map[string]string{"tool": name}, nil
+			}})
+	}
+	c := serve(t, registry)
+	if err := c.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	session := c.current()
+
+	other := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), "b", "slow", nil)
+		other <- err
+	}()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	quit := make(chan error, 1)
+	go func() {
+		_, err := c.Call(ctx, "a", "slow", nil)
+		quit <- err
+	}()
+	<-started
+	cancel()
+	if err := <-quit; !errors.Is(err, ErrUnavailable) {
+		t.Errorf("cancelled call = %v, want ErrUnavailable", err)
+	}
+	if err := c.Prepare(ctx); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Prepare of a caller that is gone = %v, want ErrUnavailable", err)
+	}
+	if c.current() != session {
+		t.Error("the shared session was dropped")
+	}
+	if _, err := c.Call(context.Background(), "b", "fast", nil); err != nil {
+		t.Errorf("next call of another caller = %v", err)
+	}
+	close(release)
+	if err := <-other; err != nil {
+		t.Errorf("call in progress of another caller = %v", err)
 	}
 }
