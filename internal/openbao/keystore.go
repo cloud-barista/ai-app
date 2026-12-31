@@ -318,15 +318,46 @@ func writePublicKey(path string, key *rsa.PrivateKey) error {
 }
 
 // writePEM writes under another name and renames, so that a write cut short
-// does not leave half a key where the next start reads it.
+// does not leave half a key where the next start reads it. The file and then
+// its folder are synced, so that a crash of the host does not either: what the
+// key encrypts cannot be read without it.
 func writePEM(path, kind string, der []byte, mode os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), mode); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
+	err := writeSynced(tmp, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), mode)
+	if err == nil {
+		err = os.Rename(tmp, path)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
+	// The file is in place already, and some filesystems do not sync a folder.
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		log.Warn().Err(err).Str("file", path).Msg("The folder of an OpenBao key file could not be synced to disk")
+	}
 	return nil
+}
+
+func writeSynced(path string, content []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(content)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+func syncDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
