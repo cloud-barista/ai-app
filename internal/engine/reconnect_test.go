@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,5 +84,26 @@ func TestDeployStopsWhenTheDryRunStateChanged(t *testing.T) {
 	}
 	if _, err := e.Deploy(context.Background(), "ns", modelRequest("web")); err != nil {
 		t.Errorf("next run = %v", err)
+	}
+}
+
+func TestToolListDoesNotWaitForAIAppOncePerTool(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	runs, err := archive.NewLog[Run](t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry(New(mcpclient.New("http://"+l.Addr().String(), ""), runs))
+	at := time.Now()
+	mcpserver.NewHandler(registry)
+	if took := time.Since(at); took > dryRunTimeout+2*time.Second {
+		t.Errorf("the MCP server took %s to build beside an AI-App that does not answer", took)
+	}
+	if !registry.DryRun() {
+		t.Error("DryRun = false for an AI-App that does not answer, want true")
 	}
 }

@@ -77,6 +77,10 @@ type Engine struct {
 	waitTimeout  time.Duration
 	waitInterval time.Duration
 
+	// dryRunFailed is when AI-App last did not answer DryRun.
+	dryRunMu     sync.Mutex
+	dryRunFailed time.Time
+
 	// healing holds what the heals in progress work on: the deployment read
 	// and every place its request deploys to.
 	healMu  sync.Mutex
@@ -169,6 +173,15 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	}
 }
 
+const (
+	// dryRunTimeout bounds the connection DryRun makes.
+	dryRunTimeout = 3 * time.Second
+	// dryRunRetry is how long DryRun does not try again after AI-App did not
+	// answer. The state is asked for once per tool when a server or a tool
+	// list is built, and each would wait.
+	dryRunRetry = 10 * time.Second
+)
+
 // DryRun reports the dry-run state of the AI-App service, connecting once if
 // there is no session yet. It reads true when the service cannot be reached,
 // so nothing advertises a write path that is not known to be open.
@@ -176,7 +189,20 @@ func (e *Engine) DryRun(ctx context.Context) bool {
 	if _, dryRun, connected := e.app.Cached(); connected {
 		return dryRun
 	}
-	if err := e.app.Prepare(ctx); err != nil {
+	e.dryRunMu.Lock()
+	defer e.dryRunMu.Unlock()
+	if _, dryRun, connected := e.app.Cached(); connected {
+		return dryRun
+	}
+	if time.Since(e.dryRunFailed) < dryRunRetry {
+		return true
+	}
+	connectCtx, cancel := context.WithTimeout(ctx, dryRunTimeout)
+	defer cancel()
+	if err := e.app.Prepare(connectCtx); err != nil {
+		if ctx.Err() == nil {
+			e.dryRunFailed = time.Now()
+		}
 		return true
 	}
 	return e.app.DryRun()
