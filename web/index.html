@@ -2011,7 +2011,7 @@ function renderDeploymentDetail(d, r, poll) {
       노드 조회와 파일 배치까지만 했고 Semaphore 에는 아무것도 등록하지 않았습니다.${d.type === 'inference'
       ? ' 만든 compose 는 노드마다 아래에 있습니다.' : ''}</div>` : ''}
     ${nodes.map((n) => renderNodeResult(n, d)).join('')}`;
-  $('dp-detail-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (!poll) $('dp-detail-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   pollDeployment(d, r, poll);
 }
 

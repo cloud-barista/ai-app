@@ -99,6 +99,12 @@ test('the refresh stops after ten minutes and starts again when opened by hand',
   assert.equal(seen.reads, 400);
 });
 
+test('the refresh scrolls only when the deployment is opened', async () => {
+  const { seen } = await refresh(progress(20), 10);
+  assert.equal(seen.scrolls, 1);
+  assert.equal(seen.draws, 11);
+});
+
 test('the refresh leaves an unchanged record on the page alone', async () => {
   const { seen } = await refresh([{ id: 'd1', status: 'deploying' }], 10);
   assert.equal(seen.reads, 10);
