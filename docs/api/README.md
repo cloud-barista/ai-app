@@ -80,8 +80,8 @@ API 는 두 층입니다. **관리 API** 는 AI-App 서버 하나가 열고, 무
   CB-Tumblebug 에서 노드를 읽어 **지금 IP** 로 주소를 만듭니다. 다시 켠 뒤에 다시 배포하지 않아도 새 주소가 나옵니다.
 - 노드 상태는 `nodeStatus` 에 CB-Tumblebug 이 준 그대로(`Running`, `Suspended`, `Terminated`, `Failed` 등) 들어갑니다.
   **`Running` 일 때만 `available: true` 이고 `host`·`url`·`healthUrl`·`urls` 가 있습니다.** 정지한 노드는 다시 켤 때 IP 가
-  바뀔 수 있어 주소를 내지 않습니다. CB-Tumblebug 을 못 읽으면 `nodeStatus: unknown`, 노드가 없어졌으면 `not-found` 이고 둘 다
-  주소가 없습니다. 이런 배포도 목록에서 빠지지 않습니다. 주소가 있는 것만 보려면 `?available=true` 를 붙입니다.
+  바뀔 수 있어 주소를 내지 않습니다. CB-Tumblebug 을 못 읽거나 노드 하나에 5초, 전체 10초 안에 답이 없으면
+  `nodeStatus: unknown`, 노드가 없어졌으면 `not-found` 이고 둘 다 주소가 없습니다. 이런 배포도 목록에서 빠지지 않습니다. 주소가 있는 것만 보려면 `?available=true` 를 붙입니다.
 
 응답 예입니다(IP 는 `<vm2>` 로 가림).
 

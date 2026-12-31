@@ -154,6 +154,10 @@ type Service struct {
 
 	// locks keeps two deployments off the same placement of a node at once.
 	locks placementLocks
+
+	// nodeTimeout and listTimeout are endpointNodeTimeout and
+	// endpointListTimeout; tests shorten them.
+	nodeTimeout, listTimeout time.Duration
 }
 
 // NewService builds a Service. archive may be nil.
@@ -169,6 +173,7 @@ func NewService(tb Tumblebug, runner Runner, models *modelcat.Store, apps *appst
 	return &Service{
 		tb: tb, runner: runner, models: models, apps: apps, store: store, archive: archiveStore,
 		opts: opts, ctx: ctx, cancel: cancel,
+		nodeTimeout: endpointNodeTimeout, listTimeout: endpointListTimeout,
 	}
 }
 

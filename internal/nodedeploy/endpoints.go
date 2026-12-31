@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -21,6 +22,16 @@ import (
 // endpointReadParallel bounds the nodes read from CB-Tumblebug at once while
 // listing endpoints.
 const endpointReadParallel = 8
+
+// Limits of the node reads of an endpoint listing. The CB-Tumblebug client
+// waits as long as creating infrastructure takes (AIAPP_TUMBLEBUG_TIMEOUT), far
+// longer than a listing may. A node not read within them is unknown.
+const (
+	// endpointNodeTimeout bounds the read of one node.
+	endpointNodeTimeout = 5 * time.Second
+	// endpointListTimeout bounds the reads of all nodes together.
+	endpointListTimeout = 10 * time.Second
+)
 
 // EndpointFilter narrows an endpoint listing. Every set field must match
 // exactly; empty fields match anything.
@@ -61,7 +72,16 @@ func (f EndpointFilter) matches(typ string, t model.NodeDeployTarget) bool {
 // Every node with an endpoint is then read from CB-Tumblebug once (see
 // readNodes). The URLs are built from its current address and only when it is
 // Running, since the IP of a node may change when it is suspended and resumed.
+// The reads are bounded by endpointNodeTimeout and endpointListTimeout.
 func (s *Service) Endpoints(ctx context.Context, filter EndpointFilter) []model.Endpoint {
+	ctx, cancel := context.WithTimeout(ctx, s.listTimeout)
+	defer cancel()
+	return s.endpoints(ctx, filter, s.nodeTimeout)
+}
+
+// endpoints lists the endpoints as Endpoints does, with nodeTimeout as the
+// bound of one node read; zero leaves only ctx.
+func (s *Service) endpoints(ctx context.Context, filter EndpointFilter, nodeTimeout time.Duration) []model.Endpoint {
 	type found struct {
 		d       *model.NodeDeployment
 		n       *model.NodeDeployResult
@@ -95,7 +115,7 @@ func (s *Service) Endpoints(ctx context.Context, filter EndpointFilter) []model.
 		}
 	}
 
-	nodes := s.readNodes(ctx, targets)
+	nodes := s.readNodes(ctx, targets, nodeTimeout)
 	out := make([]model.Endpoint, 0, len(serving))
 	for _, f := range serving {
 		e := endpointOf(f.d, f.n, f.workKey, nodes[f.n.Target.Key()])
@@ -131,10 +151,10 @@ type nodeNow struct {
 
 // readNodes reads every target from CB-Tumblebug, at most
 // endpointReadParallel at once, keyed by target key. A node that cannot be
-// read, or that CB-Tumblebug gives no status for, is unknown, and one
+// read, within nodeTimeout when it is not zero and before ctx ends, or that CB-Tumblebug gives no status for, is unknown, and one
 // CB-Tumblebug no longer has is not-found. The upstream error is logged,
 // never returned: it may hold the CB-Tumblebug address.
-func (s *Service) readNodes(ctx context.Context, targets map[string]model.NodeDeployTarget) map[string]nodeNow {
+func (s *Service) readNodes(ctx context.Context, targets map[string]model.NodeDeployTarget, nodeTimeout time.Duration) map[string]nodeNow {
 	out := make(map[string]nodeNow, len(targets))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -146,6 +166,12 @@ func (s *Service) readNodes(ctx context.Context, targets map[string]model.NodeDe
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			now := nodeNow{status: model.EndpointNodeUnknown}
+			ctx := ctx
+			if nodeTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, nodeTimeout)
+				defer cancel()
+			}
 			node, err := s.tb.GetNode(ctx, t.NsID, t.InfraID, t.NodeID)
 			switch {
 			case err == nil:
