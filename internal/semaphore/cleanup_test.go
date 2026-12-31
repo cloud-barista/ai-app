@@ -87,3 +87,51 @@ func TestRunReportsAKeyItCouldNotLookFor(t *testing.T) {
 		t.Errorf("Run = %+v, %v, want the key named as possibly left", result, err)
 	}
 }
+
+func TestRunCleansUpWithinOneDeadline(t *testing.T) {
+	for name, hangs := range map[string]func(r *http.Request) bool{
+		"stop and log": func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/stop") || strings.HasSuffix(r.URL.Path, "/output")
+		},
+		"everything": func(*http.Request) bool { return true },
+	} {
+		fake := newFakeSemaphore()
+		fake.statuses = []string{StatusRunning}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stopHanging := make(chan struct{})
+		c := serveWrapped(t, fake, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			if ctx.Err() != nil && hangs(r) {
+				<-stopHanging
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+		t.Cleanup(func() { close(stopHanging) })
+		c.cleanupTimeout, c.cleanupReserve = time.Second, 500*time.Millisecond
+		var cancelled time.Time
+		spec := testSpec()
+		spec.Progress = func(RunProgress) {
+			if cancelled.IsZero() {
+				cancelled = time.Now()
+				cancel()
+			}
+		}
+
+		result, err := c.Run(ctx, spec)
+		took := time.Since(cancelled)
+		if err == nil || took > 2*time.Second {
+			t.Errorf("%s: Run ended %s after the cancel with %v, want about %s", name, took, err, c.cleanupTimeout)
+		}
+		if name == "everything" {
+			if len(result.CleanupErrors) != 2 {
+				t.Errorf("%s: cleanup errors = %q, want the inventory and the key", name, result.CleanupErrors)
+			}
+			continue
+		}
+		if len(result.CleanupErrors) != 0 {
+			t.Errorf("%s: cleanup errors = %q", name, result.CleanupErrors)
+		}
+		assertCleanedUp(t, fake)
+	}
+}

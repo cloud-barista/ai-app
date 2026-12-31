@@ -48,7 +48,7 @@ const openBaoShutdownWait = 45 * time.Second
 
 // nodeDeployShutdownTimeout bounds the wait for running node deployments at
 // shutdown. Each stops its Semaphore task and deletes the SSH key it
-// registered, which may take up to a minute when Semaphore is slow.
+// registered, which takes up to a minute when Semaphore does not answer.
 const nodeDeployShutdownTimeout = 70 * time.Second
 
 // @title AI-MCMP AI-App Service (Prototype)
@@ -277,14 +277,10 @@ func main() {
 	baoClosed := make(chan bool, 1)
 	go func() { baoClosed <- bao == nil || bao.Close(openBaoShutdownWait) }()
 
-	// Node deployments are shut down whether or not the HTTP server stopped
-	// cleanly: each deletes the SSH key it registered in Semaphore.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	serverErr := server.Shutdown(shutdownCtx)
-	cancel()
-	deployCtx, cancelDeploy := context.WithTimeout(context.Background(), nodeDeployShutdownTimeout)
-	deployErr := nodeDeployService.Shutdown(deployCtx)
-	cancelDeploy()
+	// Node deployments are shut down beside the HTTP server and whether or not
+	// it stops cleanly: each deletes the SSH key it registered in Semaphore,
+	// and an open request must not take from the time for that.
+	serverErr, deployErr := shutdown(server.Shutdown, nodeDeployService.Shutdown, shutdownTimeout, nodeDeployShutdownTimeout)
 	if !<-baoClosed {
 		log.Error().Msg("An OpenBao call was still in progress at shutdown")
 	}
@@ -298,4 +294,22 @@ func main() {
 		os.Exit(1)
 	}
 	log.Info().Msg("Server stopped")
+}
+
+// shutdown stops the HTTP server and the node deployments at once, each within
+// its own time. The deployments are waited for again after the server, for one
+// a last request started.
+func shutdown(server, deployments func(context.Context) error, serverTime, deployTime time.Duration) (serverErr, deployErr error) {
+	deployCtx, cancelDeploy := context.WithTimeout(context.Background(), deployTime)
+	defer cancelDeploy()
+	done := make(chan error, 1)
+	go func() { done <- deployments(deployCtx) }()
+
+	serverCtx, cancel := context.WithTimeout(context.Background(), serverTime)
+	defer cancel()
+	serverErr = server(serverCtx)
+	if deployErr = <-done; deployErr == nil {
+		deployErr = deployments(deployCtx)
+	}
+	return serverErr, deployErr
 }

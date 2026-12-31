@@ -29,9 +29,14 @@ const (
 
 	defaultPollInterval = 5 * time.Second
 	defaultTimeout      = 30 * time.Minute
-	// cleanupTimeout bounds the stop, output and delete calls made after the
-	// caller's context is done, so that a cancelled run still cleans up.
-	cleanupTimeout = time.Minute
+	// cleanupTimeout bounds everything a run does once its task ended or its
+	// caller is gone: stopping the task, reading its log and deleting what the
+	// run registered. With createTimeout before it, it stays below the time a
+	// service that stops gives its deployments.
+	cleanupTimeout = 45 * time.Second
+	// cleanupReserve is the part of cleanupTimeout only the deletions get, so
+	// that a task that does not stop cannot keep the key from being deleted.
+	cleanupReserve = 20 * time.Second
 	// createTimeout bounds a call that registers a key or an inventory or
 	// starts a task. Such a call is not cut short when the caller's context
 	// ends: Semaphore may have done it already, and without the answer there
@@ -157,13 +162,19 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (result *RunResult, err 
 	}
 
 	// Cleanups run in reverse: Semaphore refuses to delete a key an inventory
-	// uses.
+	// uses. Each gets an equal part of the time that is left, so that one
+	// Semaphore does not answer leaves time for the next.
 	var cleanups []func(context.Context) error
+	var end time.Time
 	defer func() {
-		cctx, cancel := detached(ctx)
-		defer cancel()
+		if end.IsZero() {
+			end = time.Now().Add(c.cleanupTimeout)
+		}
 		for i := len(cleanups) - 1; i >= 0; i-- {
-			if cerr := cleanups[i](cctx); cerr != nil {
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Until(end)/time.Duration(i+1))
+			cerr := cleanups[i](cctx)
+			cancel()
+			if cerr != nil {
 				msg := maskSecret(cerr.Error(), spec.PrivateKey)
 				result.CleanupErrors = append(result.CleanupErrors, msg)
 				log.Warn().Str("run", name).Str("error", msg).Msg("Failed to clean up a Semaphore resource")
@@ -245,16 +256,14 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (result *RunResult, err 
 	report(false)
 
 	waitErr := c.wait(ctx, projectID, result, func() { report(true) })
+	end = time.Now().Add(c.cleanupTimeout)
+	cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end.Add(-c.cleanupReserve))
+	defer cancel()
 	if waitErr != nil {
 		// The task is stopped rather than left running with an inventory and a
 		// key that are about to be deleted.
-		cctx, cancel := detached(ctx)
 		c.stop(cctx, projectID, result)
-		cancel()
 	}
-
-	cctx, cancel := detached(ctx)
-	defer cancel()
 	lines, outErr := c.settledOutput(cctx, projectID, task.ID)
 	if outErr == nil {
 		result.Output = outputLines(lines, spec.PrivateKey)
@@ -461,17 +470,21 @@ func (c *Client) settledOutput(ctx context.Context, projectID, taskID int) ([]Ou
 	return lines, err
 }
 
-// stop asks Semaphore to stop the task and waits a bounded while for it to end.
+// stop asks Semaphore to stop the task, again while that fails, and waits a
+// bounded while for it to end.
 func (c *Client) stop(ctx context.Context, projectID int, result *RunResult) {
 	if IsFinished(result.Status) {
 		return
 	}
-	if err := c.StopTask(ctx, projectID, result.TaskID); err != nil {
-		log.Warn().Int("task", result.TaskID).Err(err).Msg("Failed to stop Semaphore task")
-		return
-	}
 	interval := c.shortInterval()
+	stopping := false
 	for i := 0; i < stopPolls; i++ {
+		if !stopping {
+			err := c.StopTask(ctx, projectID, result.TaskID)
+			if stopping = err == nil; !stopping {
+				log.Warn().Int("task", result.TaskID).Err(err).Msg("Failed to stop Semaphore task")
+			}
+		}
 		task, err := c.GetTask(ctx, projectID, result.TaskID)
 		if err == nil {
 			result.Status = task.Status
@@ -485,11 +498,6 @@ func (c *Client) stop(ctx context.Context, projectID int, result *RunResult) {
 		case <-time.After(interval):
 		}
 	}
-}
-
-// detached returns a context that outlives ctx's cancellation, bounded by cleanupTimeout.
-func detached(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
 func validateSpec(spec *RunSpec) error {

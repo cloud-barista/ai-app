@@ -49,6 +49,11 @@ type Client struct {
 	timeout      time.Duration
 	httpClient   *http.Client
 
+	// cleanupTimeout and cleanupReserve are the constants of the same name;
+	// a test shortens them.
+	cleanupTimeout time.Duration
+	cleanupReserve time.Duration
+
 	loginMu  sync.Mutex
 	loggedIn bool
 
@@ -72,6 +77,9 @@ func NewClient(cfg config.SemaphoreConfig) *Client {
 		pollInterval: cfg.PollInterval,
 		timeout:      cfg.Timeout,
 		httpClient:   &http.Client{Timeout: requestTimeout, Jar: jar},
+
+		cleanupTimeout: cleanupTimeout,
+		cleanupReserve: cleanupReserve,
 	}
 }
 
