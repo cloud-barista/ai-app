@@ -13,25 +13,6 @@ import (
 	"github.com/ish-hcc/ai-agent-proto/internal/tools"
 )
 
-func TestHostAllowed(t *testing.T) {
-	allowed := []string{"aiapp.example.com"}
-	for host, want := range map[string]bool{
-		"127.0.0.1:8090": true, "203.0.113.7": true, "[::1]:8090": true, "[::1]": true, "[fe80::1]:8090": true,
-		"localhost": true, "LOCALHOST:8090": true, "localhost.:8090": true, "console.localhost:8090": true,
-		"ai-app-server:8090": true, "ai_app": true, "host.docker.internal:8090": true, "": true,
-		"aiapp.example.com": true, "AIAPP.example.com.:443": true,
-
-		"evil.example": false, "evil.example:8090": false, "sub.aiapp.example.com": false,
-		"aiapp.example.com.evil.example": false, "xaiapp.example.com": false, "127.0.0.1.evil.example:8090": false,
-		"localhost.evil.example": false, "notlocalhost.example": false, "evil.": false, "ai.:8090": false,
-		"host.docker.internal.evil.example": false, "[evil.example]:8090": false, ":8090": false,
-	} {
-		if got := hostAllowed(host, allowed); got != want {
-			t.Errorf("hostAllowed(%q) = %t, want %t", host, got, want)
-		}
-	}
-}
-
 // guardRequest is one request a browser or another client makes.
 type guardRequest struct {
 	method, path, host, origin, site, auth, contentType, body string

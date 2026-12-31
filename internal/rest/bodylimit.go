@@ -20,10 +20,10 @@ const maxRequestBody = 4 << 20
 // uploadPath is the route of the application upload.
 const uploadPath = BasePath + "/apps"
 
-// limitBody reads the body before the handler and answers 413 when it is over
+// LimitBody reads the body before the handler and answers 413 when it is over
 // maxRequestBody, whether or not the request said its length. Reading it here
 // gives every handler and proxy behind the same answer.
-func limitBody(next echo.HandlerFunc) echo.HandlerFunc {
+func LimitBody(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		r := c.Request()
 		if r.Body == nil || r.Body == http.NoBody || (r.Method == http.MethodPost && c.Path() == uploadPath) {

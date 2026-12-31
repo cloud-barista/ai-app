@@ -249,9 +249,9 @@ func NewEngineServer(cfg *config.Config, deps EngineDependencies) *Server {
 }
 
 // newEcho builds an Echo instance that refuses requests other sites make
-// through a browser, see guardBrowser, requires the configured token on every
+// through a browser, see GuardBrowser, requires the configured token on every
 // route but the open ones, see RequireBearer, and bounds request bodies, see
-// limitBody. It has no read or write timeout: an upload, an MCP stream and a
+// LimitBody. It has no read or write timeout: an upload, an MCP stream and a
 // workflow that waits for its deployment all take as long as they take.
 func newEcho(cfg *config.Config, extraOpen ...string) *echo.Echo {
 	e := echo.New()
@@ -261,9 +261,9 @@ func newEcho(cfg *config.Config, extraOpen ...string) *echo.Echo {
 	e.Server.IdleTimeout = idleTimeout
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
-	e.Use(guardBrowser(cfg))
+	e.Use(GuardBrowser(cfg.Auth.Token, cfg.Server.AllowedHosts, enginePrefix+"/readyz"))
 	e.Use(RequireBearer(cfg.Auth.Token, extraOpen...))
-	e.Use(limitBody)
+	e.Use(LimitBody)
 	return e
 }
 

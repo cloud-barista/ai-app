@@ -75,7 +75,7 @@ func newForwardProxy(name, serviceURL string, mapPath func(string) string) http.
 			r.Out.URL.RawPath = ""
 			r.SetXForwarded()
 			// This service has checked the Origin against the Host the caller
-			// used (see guardBrowser). The Host is another one from here on,
+			// used (see GuardBrowser). The Host is another one from here on,
 			// so the service behind could only take it for cross-origin.
 			r.Out.Header.Del("Origin")
 		},
