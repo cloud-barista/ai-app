@@ -67,12 +67,21 @@ const (
 type Keys interface {
 	// Check reports whether a Save would succeed.
 	Check() error
-	// Save keeps the two in place of any saved before.
+	// Save makes the two the current pair and keeps those saved before.
 	Save(unsealKey, rootToken string) error
-	// Clear removes what was saved. Nothing saved is not an error.
-	Clear() error
-	// Load returns ErrNoKeys when nothing was saved.
-	Load() (unsealKey, rootToken string, err error)
+	// Promote makes the pair with id the current one.
+	Promote(id uint) error
+	// Load returns every pair saved, the current one first. It returns
+	// ErrNoKeys when nothing was saved.
+	Load() ([]KeyPair, error)
+}
+
+// KeyPair is what one initialization of OpenBao gave.
+type KeyPair struct {
+	// ID names the pair to Promote.
+	ID        uint
+	UnsealKey string
+	RootToken string
 }
 
 // Secret is what is stored at one path.
@@ -264,10 +273,10 @@ func (c *Client) prepare(ctx context.Context) (string, error) {
 		if err := c.keys.Check(); err != nil {
 			return "", err
 		}
-		if _, _, err := c.keys.Load(); err == nil {
+		if _, err := c.keys.Load(); err == nil {
 			log.Warn().Str("openbao", c.addr).Msg("OpenBao is new although an unseal key is stored: " +
-				"its data was lost. It is initialized again, its key replaces the stored one, " +
-				"and the secrets it held are gone")
+				"its data is missing. It is initialized again and holds no secrets. The stored key " +
+				"is kept beside the new one and opens the data when it is put back")
 		}
 		if err := c.initializeAndSave(ctx); err != nil {
 			return "", err
@@ -280,24 +289,47 @@ func (c *Client) prepare(ctx context.Context) (string, error) {
 		return "", ErrForeign
 	}
 
-	unsealKey, rootToken, err := c.keys.Load()
+	pairs, err := c.keys.Load()
 	if errors.Is(err, ErrNoKeys) {
 		return "", ErrForeign
 	}
 	if err != nil {
 		return "", err
 	}
-	if state.Sealed {
-		if err := c.unseal(ctx, unsealKey); err != nil {
-			return "", fmt.Errorf("unsealing OpenBao: %w", err)
+	// The current pair is tried first. An earlier one opens the OpenBao when
+	// data that was missing at an initialization was put back since.
+	refusal := ErrForeign
+	for i, pair := range pairs {
+		if state.Sealed {
+			err := c.unseal(ctx, pair.UnsealKey)
+			if errors.Is(err, errKeyRefused) {
+				continue
+			}
+			if err != nil {
+				return "", fmt.Errorf("unsealing OpenBao: %w", err)
+			}
+			state.Sealed = false
+			log.Info().Str("openbao", c.addr).Msg("OpenBao was unsealed")
 		}
-		log.Info().Str("openbao", c.addr).Msg("OpenBao was unsealed")
+		err := c.ensureKV(ctx, pair.RootToken)
+		if errors.Is(err, ErrDenied) {
+			refusal = ErrDenied
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if i > 0 {
+			log.Warn().Str("openbao", c.addr).Msg("OpenBao holds the data of an earlier initialization again: " +
+				"it was opened with the key kept for it")
+			if err := c.keys.Promote(pair.ID); err != nil {
+				log.Error().Err(err).Str("openbao", c.addr).
+					Msg("The key that opened OpenBao stays an earlier one: it is tried after the current one")
+			}
+		}
+		return pair.RootToken, nil
 	}
-
-	if err := c.ensureKV(ctx, rootToken); err != nil {
-		return "", err
-	}
-	return rootToken, nil
+	return "", refusal
 }
 
 // initializeAndSave initializes OpenBao and saves the unseal key it gives.
@@ -322,12 +354,6 @@ func (c *Client) initializeAndSave(ctx context.Context) error {
 			return nil
 		}
 		if attempt == saveAttempts {
-			// A key stored before opens nothing anymore: better none than
-			// one that is refused from then on.
-			if clearErr := c.keys.Clear(); clearErr != nil {
-				log.Error().Err(clearErr).Str("openbao", c.addr).
-					Msg("The unseal key stored before could not be removed: OpenBao will refuse it")
-			}
 			err = fmt.Errorf("OpenBao was initialized but its unseal key was not saved, so it cannot be "+
 				"unsealed again: empty its data folder and start over: %w", err)
 			// Logged here too: whoever waited may be gone.
@@ -386,10 +412,16 @@ func (c *Client) initialize(ctx context.Context) (unsealKey, rootToken string, e
 	return out.Keys[0], out.RootToken, nil
 }
 
+// errKeyRefused means the unseal key is not the one of this OpenBao.
+var errKeyRefused = errors.New("OpenBao refused the unseal key")
+
 func (c *Client) unseal(ctx context.Context, unsealKey string) error {
 	status, body, err := c.call(ctx, http.MethodPost, "/v1/sys/unseal", "", map[string]string{"key": unsealKey})
 	if err != nil {
 		return err
+	}
+	if status == http.StatusBadRequest {
+		return errKeyRefused
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("POST /v1/sys/unseal: %s", http.StatusText(status))

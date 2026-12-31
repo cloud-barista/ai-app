@@ -57,6 +57,27 @@ func (f *fakeBao) wipe() {
 	f.mu.Unlock()
 }
 
+// fakeData is the data folder of a fakeBao.
+type fakeData struct {
+	unsealKey, rootToken string
+	mounts               map[string]string
+	secrets              map[string]map[string]any
+}
+
+func (f *fakeBao) data() fakeData {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fakeData{f.unsealKey, f.rootToken, f.mounts, f.secrets}
+}
+
+// putBack restarts it on the data of another time.
+func (f *fakeBao) putBack(d fakeData) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.initialized, f.sealed = true, true
+	f.unsealKey, f.rootToken, f.mounts, f.secrets = d.unsealKey, d.rootToken, d.mounts, d.secrets
+}
+
 func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -156,9 +177,10 @@ func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // first saveFailures of them when that is set.
 type memKeys struct {
 	unsealKey, rootToken string
-	checkErr, saveErr    error
-	clearErr             error
-	saveFailures         int
+	// earlier are the pairs replaced since, latest first.
+	earlier           []KeyPair
+	checkErr, saveErr error
+	saveFailures      int
 }
 
 func (m *memKeys) Check() error { return m.checkErr }
@@ -173,23 +195,30 @@ func (m *memKeys) Save(unsealKey, rootToken string) error {
 		}
 		return errors.New("busy")
 	}
+	if m.unsealKey != "" {
+		id := uint(len(m.earlier) + 2)
+		m.earlier = append([]KeyPair{{ID: id, UnsealKey: m.unsealKey, RootToken: m.rootToken}}, m.earlier...)
+	}
 	m.unsealKey, m.rootToken = unsealKey, rootToken
 	return nil
 }
 
-func (m *memKeys) Clear() error {
-	if m.clearErr != nil {
-		return m.clearErr
+func (m *memKeys) Promote(id uint) error {
+	for i, p := range m.earlier {
+		if p.ID == id {
+			m.earlier[i].UnsealKey, m.earlier[i].RootToken = m.unsealKey, m.rootToken
+			m.unsealKey, m.rootToken = p.UnsealKey, p.RootToken
+			return nil
+		}
 	}
-	m.unsealKey, m.rootToken = "", ""
-	return nil
+	return errors.New("no such pair")
 }
 
-func (m *memKeys) Load() (string, string, error) {
+func (m *memKeys) Load() ([]KeyPair, error) {
 	if m.unsealKey == "" {
-		return "", "", ErrNoKeys
+		return nil, ErrNoKeys
 	}
-	return m.unsealKey, m.rootToken, nil
+	return append([]KeyPair{{ID: 1, UnsealKey: m.unsealKey, RootToken: m.rootToken}}, m.earlier...), nil
 }
 
 func newTestClient(t *testing.T, keys Keys) (*Client, *fakeBao) {
@@ -264,22 +293,6 @@ func TestClientInitializesUnsealsAndKeepsSecrets(t *testing.T) {
 	}
 }
 
-func TestClientReportsTheFailedSaveWhenTheOldKeyCannotBeRemovedEither(t *testing.T) {
-	ctx := context.Background()
-	keys := &memKeys{}
-	c, bao := newTestClient(t, keys)
-	if err := c.Prepare(ctx); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
-
-	bao.wipe()
-	saveErr := errors.New("disk full")
-	keys.saveErr, keys.clearErr = saveErr, errors.New("read-only")
-	if err := c.Prepare(ctx); !errors.Is(err, saveErr) {
-		t.Errorf("Prepare = %v, want the failure to save the new key", err)
-	}
-}
-
 func TestClientSendsNoKeyToAnOpenBaoThatNeedsMoreThanOne(t *testing.T) {
 	ctx := context.Background()
 	keys := &memKeys{}
@@ -320,7 +333,7 @@ func TestClientKeepsTheStoredKeyWhenASecondInitializationFails(t *testing.T) {
 	}
 }
 
-func TestClientKeepsNoOldKeyWhenTheKeyOfASecondInitializationIsNotSaved(t *testing.T) {
+func TestClientKeepsTheOldKeyWhenTheKeyOfASecondInitializationIsNotSaved(t *testing.T) {
 	ctx := context.Background()
 	keys := &memKeys{}
 	c, bao := newTestClient(t, keys)
@@ -328,20 +341,64 @@ func TestClientKeepsNoOldKeyWhenTheKeyOfASecondInitializationIsNotSaved(t *testi
 		t.Fatalf("Prepare: %v", err)
 	}
 
+	first := bao.data()
 	bao.wipe()
-	keys.saveErr = errors.New("disk full")
-	if err := c.Prepare(ctx); err == nil {
-		t.Fatal("Prepare = nil, want the failure to save the new key")
+	saveErr := errors.New("disk full")
+	keys.saveErr = saveErr
+	if err := c.Prepare(ctx); !errors.Is(err, saveErr) {
+		t.Fatalf("Prepare = %v, want the failure to save the new key", err)
 	}
-	if keys.unsealKey != "" {
-		t.Error("the key of the lost OpenBao is still stored")
-	}
-	unseals := bao.unseals
 	if err := c.Prepare(ctx); !errors.Is(err, ErrForeign) {
-		t.Errorf("Prepare afterwards = %v, want ErrForeign", err)
+		t.Errorf("Prepare afterwards = %v, want ErrForeign: no stored key opens it", err)
 	}
-	if bao.unseals != unseals {
-		t.Error("the key of the lost OpenBao was sent to the new one")
+
+	// The key of the first data is still there for it.
+	bao.putBack(first)
+	if err := c.Prepare(ctx); err != nil {
+		t.Errorf("Prepare with the first data back = %v, want ready", err)
+	}
+}
+
+func TestClientOpensTheDataOfAnEarlierInitializationPutBack(t *testing.T) {
+	ctx := context.Background()
+	store, err := openKeyStore(t.TempDir(), testKeyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, bao := newTestClient(t, store)
+	if _, err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "first"}); err != nil {
+		t.Fatalf("WriteKV: %v", err)
+	}
+	first := bao.data()
+
+	bao.wipe()
+	if _, err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "second"}); err != nil {
+		t.Fatalf("WriteKV after the data was lost: %v", err)
+	}
+	second := bao.data()
+
+	for _, step := range []struct {
+		data fakeData
+		want string
+	}{{first, "first"}, {second, "second"}, {first, "first"}} {
+		bao.putBack(step.data)
+		secret, err := c.ReadKV(ctx, DockerHubPath)
+		if err != nil || secret.Values["username"] != step.want {
+			t.Fatalf("ReadKV with the %s data back = %q, %v", step.want, secret.Values["username"], err)
+		}
+		// The pair that opened it is the current one from now on.
+		posts := bao.unsealPosts
+		bao.restart()
+		if err := New(c.addr, store).Prepare(ctx); err != nil {
+			t.Fatalf("Prepare of a new client: %v", err)
+		}
+		if got := bao.unsealPosts - posts; got != 1 {
+			t.Errorf("a restart after the %s data was back took %d unseal requests, want 1", step.want, got)
+		}
+	}
+	if bao.inits != 2 {
+		t.Errorf("inits = %d, want 2", bao.inits)
 	}
 }
 

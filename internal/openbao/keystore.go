@@ -16,6 +16,7 @@ import (
 	// The SQLite driver is the one written in Go: the binaries are built
 	// with CGO_ENABLED=0.
 	"github.com/glebarez/sqlite"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -38,18 +39,26 @@ var ErrNoKeys = errors.New("no unseal key is stored")
 // KeyStore keeps the unseal key and the root token of the OpenBao AI-App
 // initialized, so that AI-App can unseal it again after every restart.
 //
-// They are one row of a SQLite file, encrypted with an RSA key pair that is
+// They are a row of a SQLite file, encrypted with an RSA key pair that is
 // made on first use and kept beside it: the public key encrypts, the private
 // key decrypts. The encryption keeps a copy of the SQLite file
 // alone, a backup for one, from opening the OpenBao. It does not protect a copy
 // of the whole folder, which holds the private key too.
+//
+// An OpenBao that comes up without its data is initialized again. What was
+// stored for the data before stays as a further row, so that the data can be
+// opened when it is put back.
 type KeyStore struct {
 	db  *gorm.DB
 	key *rsa.PrivateKey
 }
 
-// openBaoInit is the one row (ID 1) that holds what the initialization gave,
-// both values encrypted.
+// currentID is the ID of the row the current unseal key is in. Rows of other
+// IDs hold earlier ones.
+const currentID = 1
+
+// openBaoInit is a row that holds what one initialization gave, both values
+// encrypted.
 type openBaoInit struct {
 	ID           uint   `gorm:"primaryKey"`
 	UnsealKeyEnc string `gorm:"column:unseal_key_enc"`
@@ -120,7 +129,8 @@ func (s *KeyStore) Check() error {
 	return nil
 }
 
-// Save keeps the unseal key and the root token, in place of any kept before.
+// Save keeps the unseal key and the root token as the current ones. Those that
+// were current are kept as earlier ones.
 func (s *KeyStore) Save(unsealKey, rootToken string) error {
 	unsealEnc, err := s.encrypt(unsealKey)
 	if err != nil {
@@ -130,38 +140,89 @@ func (s *KeyStore) Save(unsealKey, rootToken string) error {
 	if err != nil {
 		return fmt.Errorf("encrypting the root token: %w", err)
 	}
-	row := openBaoInit{ID: 1, UnsealKeyEnc: unsealEnc, RootTokenEnc: tokenEnc, SavedAt: time.Now().UTC()}
-	if err := s.db.Save(&row).Error; err != nil {
+	row := openBaoInit{UnsealKeyEnc: unsealEnc, RootTokenEnc: tokenEnc, SavedAt: time.Now().UTC()}
+	if err := s.db.Transaction(func(tx *gorm.DB) error { return makeCurrent(tx, row) }); err != nil {
 		return fmt.Errorf("saving the unseal key: %w", err)
 	}
 	return nil
 }
 
-// Clear removes the unseal key and the root token. Nothing kept is not an
-// error.
-func (s *KeyStore) Clear() error {
-	if err := s.db.Delete(&openBaoInit{}, 1).Error; err != nil {
-		return fmt.Errorf("removing the unseal key: %w", err)
+// Promote makes the keys of the row with id the current ones, and the current
+// ones earlier ones.
+func (s *KeyStore) Promote(id uint) error {
+	if id == currentID {
+		return nil
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var row openBaoInit
+		if err := tx.First(&row, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&openBaoInit{}, id).Error; err != nil {
+			return err
+		}
+		return makeCurrent(tx, row)
+	})
+	if err != nil {
+		return fmt.Errorf("making an earlier unseal key the current one: %w", err)
 	}
 	return nil
 }
 
-// Load returns the unseal key and the root token, or ErrNoKeys.
-func (s *KeyStore) Load() (unsealKey, rootToken string, err error) {
-	var row openBaoInit
-	if err := s.db.First(&row, 1).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", "", ErrNoKeys
+// makeCurrent writes row as the current one after moving the current one to
+// an ID of its own.
+func makeCurrent(tx *gorm.DB, row openBaoInit) error {
+	var before openBaoInit
+	err := tx.First(&before, currentID).Error
+	switch {
+	case err == nil:
+		before.ID = 0
+		if err := tx.Create(&before).Error; err != nil {
+			return err
 		}
-		return "", "", fmt.Errorf("reading the unseal key: %w", err)
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return err
 	}
-	if unsealKey, err = s.decrypt(row.UnsealKeyEnc); err != nil {
-		return "", "", fmt.Errorf("decrypting the unseal key: %w", err)
+	row.ID = currentID
+	return tx.Save(&row).Error
+}
+
+// Load returns every pair of unseal key and root token kept, the current one
+// first and the earlier ones after it, latest first, or ErrNoKeys. An earlier
+// pair that cannot be decrypted is left out.
+func (s *KeyStore) Load() ([]KeyPair, error) {
+	var rows []openBaoInit
+	if err := s.db.Order("id = 1 DESC, saved_at DESC, id DESC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("reading the unseal key: %w", err)
 	}
-	if rootToken, err = s.decrypt(row.RootTokenEnc); err != nil {
-		return "", "", fmt.Errorf("decrypting the root token: %w", err)
+	var pairs []KeyPair
+	for _, row := range rows {
+		pair, err := s.decryptRow(row)
+		if err != nil {
+			if row.ID == currentID {
+				return nil, err
+			}
+			log.Warn().Err(err).Uint("id", row.ID).Msg("An earlier unseal key of OpenBao cannot be read")
+			continue
+		}
+		pairs = append(pairs, pair)
 	}
-	return unsealKey, rootToken, nil
+	if len(pairs) == 0 {
+		return nil, ErrNoKeys
+	}
+	return pairs, nil
+}
+
+func (s *KeyStore) decryptRow(row openBaoInit) (KeyPair, error) {
+	unsealKey, err := s.decrypt(row.UnsealKeyEnc)
+	if err != nil {
+		return KeyPair{}, fmt.Errorf("decrypting the unseal key: %w", err)
+	}
+	rootToken, err := s.decrypt(row.RootTokenEnc)
+	if err != nil {
+		return KeyPair{}, fmt.Errorf("decrypting the root token: %w", err)
+	}
+	return KeyPair{ID: row.ID, UnsealKey: unsealKey, RootToken: rootToken}, nil
 }
 
 func (s *KeyStore) encrypt(plain string) (string, error) {
