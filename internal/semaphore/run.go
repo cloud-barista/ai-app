@@ -32,6 +32,14 @@ const (
 	// cleanupTimeout bounds the stop, output and delete calls made after the
 	// caller's context is done, so that a cancelled run still cleans up.
 	cleanupTimeout = time.Minute
+	// createTimeout bounds a call that registers a key or an inventory or
+	// starts a task. Such a call is not cut short when the caller's context
+	// ends: Semaphore may have done it already, and without the answer there
+	// is no ID to clean up by.
+	createTimeout = 15 * time.Second
+	// findTries bounds how often a resource whose create call was not
+	// answered is looked for, since Semaphore may still be at it.
+	findTries = 3
 	// stopPolls bounds how many times a stopped task is asked whether it ended.
 	stopPolls = 10
 	// outputPolls bounds how many more times the log of an ended task is read
@@ -163,20 +171,59 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (result *RunResult, err 
 		}
 	}()
 
-	keyID, err := c.CreateSSHKey(ctx, projectID, name, spec.User, spec.PrivateKey)
+	var keyID int
+	lost, err := create(ctx, func(cctx context.Context) (err error) {
+		keyID, err = c.CreateSSHKey(cctx, projectID, name, spec.User, spec.PrivateKey)
+		return err
+	})
+	if err == nil || lost {
+		cleanups = append(cleanups, func(cctx context.Context) error {
+			id, err := c.findLost(cctx, keyID, func() (int, error) { return c.findKey(cctx, projectID, name) })
+			if err != nil || id == 0 {
+				return err
+			}
+			return c.DeleteKey(cctx, projectID, id)
+		})
+	}
 	if err != nil {
 		return result, err
 	}
-	cleanups = append(cleanups, func(cctx context.Context) error { return c.DeleteKey(cctx, projectID, keyID) })
 
-	inventoryID, err := c.CreateInventory(ctx, projectID, name, inventoryText(spec), keyID)
+	var inventoryID int
+	lost, err = create(ctx, func(cctx context.Context) (err error) {
+		inventoryID, err = c.CreateInventory(cctx, projectID, name, inventoryText(spec), keyID)
+		return err
+	})
+	if err == nil || lost {
+		cleanups = append(cleanups, func(cctx context.Context) error {
+			id, err := c.findLost(cctx, inventoryID, func() (int, error) { return c.findInventory(cctx, projectID, name) })
+			if err != nil || id == 0 {
+				return err
+			}
+			return c.DeleteInventory(cctx, projectID, id)
+		})
+	}
 	if err != nil {
 		return result, err
 	}
-	cleanups = append(cleanups, func(cctx context.Context) error { return c.DeleteInventory(cctx, projectID, inventoryID) })
 
-	task, err := c.StartTask(ctx, projectID, templateID, inventoryID, spec.ExtraVars)
+	var task *Task
+	lost, err = create(ctx, func(cctx context.Context) (err error) {
+		task, err = c.StartTask(cctx, projectID, templateID, inventoryID, spec.ExtraVars)
+		return err
+	})
 	if err != nil {
+		if lost {
+			cleanups = append(cleanups, func(cctx context.Context) error {
+				id, err := c.findLost(cctx, 0, func() (int, error) { return c.findTask(cctx, projectID, inventoryID) })
+				if err != nil || id == 0 {
+					return err
+				}
+				result.TaskID, result.TaskURL = id, c.TaskURL(projectID, id)
+				c.stop(cctx, projectID, result)
+				return nil
+			})
+		}
 		return result, err
 	}
 	result.TaskID = task.ID
@@ -218,6 +265,52 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (result *RunResult, err 
 	log.Info().Str("run", name).Int("task", task.ID).Str("status", result.Status).Msg("Semaphore task ended")
 
 	return result, waitErr
+}
+
+// create makes one call that leaves something in Semaphore, apart from the
+// cancellation of ctx. It makes none once ctx is done. lost says that the call
+// failed without telling whether Semaphore did what it asked for.
+func create(ctx context.Context, call func(context.Context) error) (lost bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	defer cancel()
+	if err := call(cctx); err != nil {
+		code := StatusCode(err)
+		return code < 400 || code >= 500, err
+	}
+	return false, nil
+}
+
+// findLost returns id when it is known, and otherwise what find gives, asked
+// up to findTries times. 0 means there is none.
+func (c *Client) findLost(ctx context.Context, id int, find func() (int, error)) (int, error) {
+	if id != 0 {
+		return id, nil
+	}
+	var err error
+	for i := 0; i < findTries; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, err
+			case <-time.After(c.shortInterval()):
+			}
+		}
+		if id, err = find(); id != 0 {
+			return id, nil
+		}
+	}
+	return 0, err
+}
+
+// shortInterval is the poll interval, at most a second.
+func (c *Client) shortInterval() time.Duration {
+	if c.pollInterval <= 0 || c.pollInterval > time.Second {
+		return time.Second
+	}
+	return c.pollInterval
 }
 
 // TaskURL is the page of a task in the Semaphore web UI, or empty when no UI
@@ -346,10 +439,7 @@ func (c *Client) wait(ctx context.Context, projectID int, result *RunResult, che
 func (c *Client) settledOutput(ctx context.Context, projectID, taskID int) ([]OutputLine, error) {
 	lines, err := c.TaskOutput(ctx, projectID, taskID)
 	read := err == nil
-	interval := c.pollInterval
-	if interval <= 0 || interval > time.Second {
-		interval = time.Second
-	}
+	interval := c.shortInterval()
 	for i := 0; i < outputPolls; i++ {
 		select {
 		case <-ctx.Done():
@@ -380,10 +470,7 @@ func (c *Client) stop(ctx context.Context, projectID int, result *RunResult) {
 		log.Warn().Int("task", result.TaskID).Err(err).Msg("Failed to stop Semaphore task")
 		return
 	}
-	interval := c.pollInterval
-	if interval <= 0 || interval > time.Second {
-		interval = time.Second
-	}
+	interval := c.shortInterval()
 	for i := 0; i < stopPolls; i++ {
 		task, err := c.GetTask(ctx, projectID, result.TaskID)
 		if err == nil {

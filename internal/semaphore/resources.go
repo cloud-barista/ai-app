@@ -239,6 +239,20 @@ func (c *Client) CreateSSHKey(ctx context.Context, projectID int, name, login, p
 	return created.ID, nil
 }
 
+// findKey returns the ID of the key named name, or 0 when there is none.
+func (c *Client) findKey(ctx context.Context, projectID int, name string) (int, error) {
+	var keys []AccessKey
+	if err := c.Do(ctx, http.MethodGet, projectPath(projectID, "keys"), nil, &keys); err != nil {
+		return 0, fmt.Errorf("failed to look for semaphore key %q, which may still be stored: %w", name, err)
+	}
+	for _, k := range keys {
+		if k.Name == name {
+			return k.ID, nil
+		}
+	}
+	return 0, nil
+}
+
 // DeleteKey removes a key. Semaphore refuses while an inventory uses it.
 func (c *Client) DeleteKey(ctx context.Context, projectID, keyID int) error {
 	if err := c.Do(ctx, http.MethodDelete, projectPath(projectID, fmt.Sprintf("keys/%d", keyID)), nil, nil); err != nil {
@@ -271,6 +285,21 @@ func (c *Client) EnsureInventory(ctx context.Context, projectID int, name, text 
 		}
 	}
 	return c.CreateInventory(ctx, projectID, name, text, keyID)
+}
+
+// findInventory returns the ID of the inventory named name, or 0 when there is
+// none.
+func (c *Client) findInventory(ctx context.Context, projectID int, name string) (int, error) {
+	var inventories []Inventory
+	if err := c.Do(ctx, http.MethodGet, projectPath(projectID, "inventory"), nil, &inventories); err != nil {
+		return 0, fmt.Errorf("failed to look for semaphore inventory %q, which may still be stored: %w", name, err)
+	}
+	for _, inv := range inventories {
+		if inv.Name == name {
+			return inv.ID, nil
+		}
+	}
+	return 0, nil
 }
 
 // DeleteInventory removes an inventory. Semaphore refuses while a template
@@ -337,6 +366,21 @@ func (c *Client) StartTask(ctx context.Context, projectID, templateID, inventory
 		return nil, fmt.Errorf("failed to start a task of semaphore template %d: %w", templateID, err)
 	}
 	return task, nil
+}
+
+// findTask returns the ID of the task started with inventoryID, or 0 when there
+// is none.
+func (c *Client) findTask(ctx context.Context, projectID, inventoryID int) (int, error) {
+	var tasks []Task
+	if err := c.Do(ctx, http.MethodGet, projectPath(projectID, "tasks/last"), nil, &tasks); err != nil {
+		return 0, fmt.Errorf("failed to look for the semaphore task of inventory %d, which may still run: %w", inventoryID, err)
+	}
+	for _, task := range tasks {
+		if task.InventoryID == inventoryID {
+			return task.ID, nil
+		}
+	}
+	return 0, nil
 }
 
 // GetTask reads the status of a task.
