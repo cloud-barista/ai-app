@@ -193,10 +193,14 @@ type plan struct {
 	model    *model.Model
 	artifact *model.Artifact
 	runtime  *model.RuntimeProfile
-	// appDir is the application version folder in the application store.
+	// app is the application version, and appDir its folder in the
+	// application store.
+	app    *model.AppVersion
 	appDir string
-	// appPorts are the ports the application version was uploaded with.
-	appPorts []int
+	// appSnapshot is the copy of the application files every node gets, and
+	// appErr why it could not be made (see snapshotApp).
+	appSnapshot string
+	appErr      error
 	// place is where the deployment lands on every node.
 	place placement
 	// apiKeys are the API keys of the runtime on each target, by target
@@ -283,6 +287,10 @@ func (s *Service) create(ctx context.Context, req model.NodeDeploymentReq, appro
 	log.Info().Str("deploymentId", id).Str("type", req.Type).Int("targets", len(req.Targets)).
 		Bool("dryRun", s.opts.DryRun).Msg("Accepted node deployment")
 
+	if p.app != nil {
+		p.appSnapshot = filepath.Join(s.opts.StageRoot, id, appSnapshotDir)
+		p.appErr = snapshotApp(s.opts.StageRoot, p.appDir, p.appSnapshot, p.app)
+	}
 	if s.opts.DryRun {
 		s.execute(ctx, id, p)
 		return s.Get(ctx, id)
@@ -370,7 +378,7 @@ func (s *Service) resolve(ctx context.Context, req *model.NodeDeploymentReq) (*p
 		if err != nil {
 			return nil, err
 		}
-		return &plan{appDir: dir, appPorts: v.Ports, place: place}, nil
+		return &plan{app: v, appDir: dir, place: place}, nil
 	}
 
 	inf := *req.Inference
@@ -882,11 +890,14 @@ func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDe
 	}
 
 	if req.Type == model.NodeDeployTypeApp {
+		if p.appErr != nil {
+			return "", p.appErr
+		}
 		env, err := s.applicationEnv(ctx, target, req.App)
 		if err != nil {
 			return "", err
 		}
-		if err := stageApp(p.appDir, dir); err != nil {
+		if err := stageApp(p.appSnapshot, dir); err != nil {
 			return "", err
 		}
 		if err := writeStageFile(filepath.Join(dir, EnvFile), envFileContent(id, env), stageFilePerm); err != nil {

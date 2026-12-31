@@ -1053,10 +1053,7 @@ func TestCloudNameOutsideThePatternIsRefused(t *testing.T) {
 		t.Errorf("status = %q, vm1 = %q", d.Status, d.Nodes[1].Status)
 	}
 	// Only vm1's folder exists under the deployment, and nothing above the root.
-	entries, _ := os.ReadDir(filepath.Join(f.stage, d.ID))
-	if len(entries) != 1 || entries[0].Name() != "aws-vm1" {
-		t.Errorf("stage folders = %v", entries)
-	}
+	wantStage(t, f, d.ID+"/aws-vm1")
 	if _, err := os.Stat(filepath.Join(filepath.Dir(f.stage), "tmp")); err == nil {
 		t.Error("a folder was created outside the stage root")
 	}

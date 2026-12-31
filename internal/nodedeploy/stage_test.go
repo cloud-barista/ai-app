@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ish-hcc/ai-agent-proto/internal/appstore"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
 	"github.com/ish-hcc/ai-agent-proto/internal/semaphore"
 )
@@ -140,5 +142,59 @@ func TestStartingCleansTheStageAndClosesItToOthers(t *testing.T) {
 	wantStage(t, f, ids[2]+"/aws-vm1", "0b5d3c1e-9999-4a00-8000-000000000009/aws-vm1")
 	if info, _ := os.Stat(f.stage); info.Mode().Perm() != 0o770 || info.Mode()&os.ModeSetgid == 0 {
 		t.Errorf("stage root mode = %v, want 0770 with set-GID kept", info.Mode())
+	}
+}
+
+func TestEveryNodeGetsTheApplicationAccepted(t *testing.T) {
+	f := newFixture(t, false)
+	f.svc.opts.MaxParallel = 1
+	ctx := context.Background()
+	block := make(chan struct{})
+	f.runner.block = block
+	d, err := f.svc.Create(ctx, appReq("vm1", "vm2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); f.runner.count() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no playbook ran")
+		}
+	}
+	if err := f.svc.apps.Delete(ctx, "web"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := f.svc.apps.Register(ctx, "web", "echo another upload", nil, []appstore.File{
+			{Name: "other.txt", Content: strings.NewReader("other")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(block)
+	d = waitFinished(t, f.svc, d.ID)
+	for _, n := range d.Nodes {
+		script, _ := os.ReadFile(filepath.Join(n.StageDir, ScriptFile))
+		manifest, _ := os.ReadFile(filepath.Join(n.StageDir, ManifestFile))
+		if n.Status != model.NodeDeployRunning || string(script) != "docker compose up -d" ||
+			string(manifest) != ".aiapp-run.sh\n.env\ndocker-compose.yml\nindex.html\n" {
+			t.Errorf("%s %s: script %q, files %q", n.Target.NodeID, n.Status, script, manifest)
+		}
+	}
+	wantStage(t, f, d.ID+"/aws-vm1", d.ID+"/azure-vm2")
+}
+
+func TestApplicationReplacedBeforeItsFilesAreReadIsNotDeployed(t *testing.T) {
+	f := newFixture(t, false)
+	ctx := context.Background()
+	req := appReq("vm1")
+	p, err := f.svc.resolve(ctx, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.appDir, appstore.FilesDir, "index.html"), []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := deployed(t, f, req)
+	if d.Status != model.NodeDeployFailed || !strings.Contains(d.Nodes[0].Error, "index.html") || f.runner.count() != 0 {
+		t.Errorf("deployment = %s: %s with %d playbooks run, want failed naming the file", d.Status, d.Nodes[0].Error, f.runner.count())
 	}
 }

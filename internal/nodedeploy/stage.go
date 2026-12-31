@@ -1,6 +1,8 @@
 package nodedeploy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -43,6 +45,11 @@ const (
 	stageFilePerm   = 0o640
 	stageScriptPerm = 0o750
 )
+
+// appSnapshotDir is the folder under that of a deployment that holds the
+// files of its application, as they were when the request was accepted. No
+// node folder has its name, which starts with a cloud name.
+const appSnapshotDir = ".app"
 
 // cspPattern is what a cloud name read from CB-Tumblebug may look like. It
 // becomes part of a folder name, so anything else is refused rather than
@@ -163,23 +170,42 @@ func writeManifest(dir string) error {
 	return writeStageFile(filepath.Join(dir, ManifestFile), []byte(b.String()), stageFilePerm)
 }
 
-// stageApp copies the files and the script of an application version from its
-// folder in the application store into dir.
-func stageApp(versionDir, dir string) error {
-	filesDir := filepath.Join(versionDir, appstore.FilesDir)
-	entries, err := os.ReadDir(filesDir)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to read application files %q: %w", filesDir, err)
+// snapshotApp copies the files and the script of application version v from
+// versionDir, its folder in the application store, into dir. An application can
+// be deleted and uploaded again under its name while a deployment of it runs,
+// so every file has to be the one v describes.
+func snapshotApp(root, versionDir, dir string, v *model.AppVersion) error {
+	if err := makeStageDir(root, dir); err != nil {
+		return err
+	}
+	for _, f := range v.Files {
+		digest, err := copyFile(filepath.Join(versionDir, appstore.FilesDir, f.Name), filepath.Join(dir, f.Name), stageFilePerm)
+		if err != nil {
+			return err
+		}
+		if digest != f.SHA256 {
+			return fmt.Errorf("application file %q changed after the deployment was accepted", f.Name)
+		}
+	}
+	return writeStageFile(filepath.Join(dir, ScriptFile), []byte(v.Script), stageScriptPerm)
+}
+
+// stageApp copies the application snapshot in snapshotDir into dir.
+func stageApp(snapshotDir, dir string) error {
+	entries, err := os.ReadDir(snapshotDir)
+	if err != nil {
+		return fmt.Errorf("failed to read application files %q: %w", snapshotDir, err)
 	}
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("application file %q is not a regular file", entry.Name())
+		perm := os.FileMode(stageFilePerm)
+		if entry.Name() == ScriptFile {
+			perm = stageScriptPerm
 		}
-		if err := copyFile(filepath.Join(filesDir, entry.Name()), filepath.Join(dir, entry.Name()), stageFilePerm); err != nil {
+		if _, err := copyFile(filepath.Join(snapshotDir, entry.Name()), filepath.Join(dir, entry.Name()), perm); err != nil {
 			return err
 		}
 	}
-	return copyFile(filepath.Join(versionDir, appstore.ScriptFile), filepath.Join(dir, ScriptFile), stageScriptPerm)
+	return nil
 }
 
 // cleanStages removes the stage folders nothing needs any more. Semaphore
@@ -231,6 +257,7 @@ func (s *Service) cleanStages() {
 			removed[d.ID] = append(removed[d.ID], i)
 		}
 		if !busy && filepath.IsLocal(d.ID) && filepath.Base(d.ID) == d.ID {
+			_ = os.RemoveAll(filepath.Join(root, d.ID, appSnapshotDir))
 			_ = os.Remove(filepath.Join(root, d.ID))
 		}
 	}
@@ -243,26 +270,29 @@ func (s *Service) cleanStages() {
 	log.Info().Int("deployments", len(removed)).Msg("Removed stage folders no longer needed")
 }
 
-func copyFile(src, dst string, perm os.FileMode) (err error) {
+// copyFile copies src to the new file dst and returns the hex SHA-256 digest of
+// what it copied.
+func copyFile(src, dst string, perm os.FileMode) (digest string, err error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("failed to read %q: %w", src, err)
+		return "", fmt.Errorf("failed to read %q: %w", src, err)
 	}
 	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
-		return fmt.Errorf("failed to create stage file %q: %w", dst, err)
+		return "", fmt.Errorf("failed to create stage file %q: %w", dst, err)
 	}
 	defer func() {
 		if cerr := out.Close(); err == nil && cerr != nil {
 			err = fmt.Errorf("failed to write stage file %q: %w", dst, cerr)
 		}
 	}()
-	if _, err := io.Copy(out, in); err != nil {
-		return fmt.Errorf("failed to write stage file %q: %w", dst, err)
+	sum := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, sum), in); err != nil {
+		return "", fmt.Errorf("failed to write stage file %q: %w", dst, err)
 	}
 	if err := setPerm(dst, perm); err != nil {
-		return fmt.Errorf("failed to set the mode of stage file %q: %w", dst, err)
+		return "", fmt.Errorf("failed to set the mode of stage file %q: %w", dst, err)
 	}
-	return nil
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
