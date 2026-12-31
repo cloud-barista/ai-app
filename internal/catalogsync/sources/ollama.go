@@ -2,7 +2,9 @@ package sources
 
 import (
 	"context"
+	"fmt"
 	"html"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/ish-hcc/ai-agent-proto/internal/catalogsync"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
+	"github.com/ish-hcc/ai-agent-proto/internal/modelcat"
 )
 
 // ollamaManifestType is the manifest media type the Ollama registry serves.
@@ -86,15 +89,19 @@ type ollamaTag struct {
 
 // Fetch implements catalogsync.Source. It takes the first opt.Limit models
 // of the library page sorted by popularity, in page order. Each size tag is
-// one artifact; a model with no size tag has the latest tag only. A tag
-// whose manifest or config cannot be read is left out, and so is a model
-// none of whose tags can be read, such as a cloud model.
+// one artifact; a model with no size tag has the latest tag only. A tag the
+// registry does not have is left out, and so is a model with no other tag,
+// such as a cloud model. A model with a tag that could not be read for another
+// reason is reported as unread.
 func (s *Ollama) Fetch(ctx context.Context, opt catalogsync.Options) ([]model.Model, error) {
 	page, err := getBody(ctx, opt, s.LibraryURL+"/library?sort=popular", "text/html")
 	if err != nil {
 		return nil, err
 	}
 	entries := parseOllamaLibrary(string(page))
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("GET %s/library: no model was found on the page: its layout may have changed", s.LibraryURL)
+	}
 	if n := limit(opt); len(entries) > n {
 		entries = entries[:n]
 	}
@@ -115,9 +122,15 @@ func (s *Ollama) Fetch(ctx context.Context, opt catalogsync.Options) ([]model.Mo
 	for i := range entries {
 		results[i] = make([]*ollamaTag, len(tags[i]))
 	}
+	var failed unread
 	forEach(ctx, len(jobs), ollamaWorkers, func(k int) {
 		jb := jobs[k]
-		results[jb.entry][jb.tag] = s.fetchTag(ctx, opt, entries[jb.entry].name, tags[jb.entry][jb.tag])
+		name := entries[jb.entry].name
+		t, err := s.fetchTag(ctx, opt, name, tags[jb.entry][jb.tag])
+		if err != nil {
+			failed.add(catalogsync.ModelID("ollama", name), err)
+		}
+		results[jb.entry][jb.tag] = t
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -158,7 +171,14 @@ func (s *Ollama) Fetch(ctx context.Context, opt catalogsync.Options) ([]model.Mo
 		}
 		out = append(out, m)
 	}
-	return keepValid(out), nil
+	out = keepValid(out)
+	if len(failed.ids) > 0 {
+		return out, &catalogsync.Incomplete{
+			Gaps:   modelcat.Gaps{Unread: failed.ids},
+			Reason: failed.reason("the tags", "models", len(entries)),
+		}
+	}
+	return out, nil
 }
 
 // parseOllamaLibrary reads the model entries of the library page in page
@@ -191,18 +211,23 @@ func parseOllamaLibrary(page string) []ollamaEntry {
 	return out
 }
 
-func (s *Ollama) fetchTag(ctx context.Context, opt catalogsync.Options, name, tag string) *ollamaTag {
+// fetchTag reads one tag from the registry. It returns no tag and no error
+// for one the registry does not have.
+func (s *Ollama) fetchTag(ctx context.Context, opt catalogsync.Options, name, tag string) (*ollamaTag, error) {
 	base := s.RegistryURL + "/v2/library/" + url.PathEscape(name)
 	var man ollamaManifest
 	if err := getJSON(ctx, opt, base+"/manifests/"+url.PathEscape(tag), ollamaManifestType, &man); err != nil {
-		return nil
+		if answered(err, http.StatusNotFound) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	if man.Config.Digest == "" {
-		return nil
+		return nil, nil
 	}
 	var cfg ollamaConfig
 	if err := getJSON(ctx, opt, base+"/blobs/"+url.PathEscape(man.Config.Digest), "", &cfg); err != nil {
-		return nil
+		return nil, err
 	}
 
 	format := cfg.ModelFormat
@@ -227,7 +252,7 @@ func (s *Ollama) fetchTag(ctx context.Context, opt catalogsync.Options, name, ta
 	if format == model.FormatGGUF {
 		art.Runtimes = []model.RuntimeCompat{{RuntimeID: model.RuntimeOllama}}
 	}
-	return &ollamaTag{artifact: art, family: cfg.ModelFamily, parameters: cfg.ModelType}
+	return &ollamaTag{artifact: art, family: cfg.ModelFamily, parameters: cfg.ModelType}, nil
 }
 
 // ollamaTask picks one task from the library capabilities: embedding when

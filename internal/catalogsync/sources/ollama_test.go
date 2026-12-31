@@ -140,8 +140,11 @@ func TestOllamaFetch(t *testing.T) {
 func TestOllamaFailingTag(t *testing.T) {
 	fs := newFixtureServer(t, ollamaRoute("qwen3:8b", "nomic-embed-text:latest"))
 	models, err := (&Ollama{LibraryURL: fs.URL, RegistryURL: fs.URL}).Fetch(context.Background(), opts(fs, 10))
-	if err != nil {
-		t.Fatal(err)
+	inc := incompleteOf(t, err)
+	slices.Sort(inc.Gaps.Unread)
+	if !slices.Equal(inc.Gaps.Unread, []string{"ollama-nomic-embed-text", "ollama-qwen3"}) || inc.Gaps.Truncated ||
+		!strings.Contains(inc.Reason, "2 of 4 models") || !strings.Contains(inc.Reason, "500") {
+		t.Errorf("incomplete = %+v", inc)
 	}
 	mustValid(t, model.OriginOllama, models)
 	got := byID(models)

@@ -146,8 +146,9 @@ func TestHuggingFaceRuntimeRule(t *testing.T) {
 	defer srv.Close()
 
 	models, err := (&HuggingFace{BaseURL: srv.URL}).Fetch(context.Background(), catalogsync.Options{Limit: 5, Client: srv.Client()})
-	if err != nil {
-		t.Fatal(err)
+	// The listing of one tag is empty: the rest is still returned.
+	if inc := incompleteOf(t, err); !inc.Gaps.Truncated || inc.Reason != "the listing of feature-extraction was empty" {
+		t.Errorf("incomplete = %+v", inc)
 	}
 	mustValid(t, model.OriginHuggingFace, models)
 	got := byID(models)

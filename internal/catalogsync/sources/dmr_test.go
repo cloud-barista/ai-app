@@ -146,8 +146,8 @@ func TestDockerModelRunnerLimitAndPaging(t *testing.T) {
 	pages = nil
 	mu.Unlock()
 	models, err = src.Fetch(context.Background(), catalogsync.Options{Limit: 10, Client: srv.Client()})
-	if err != nil {
-		t.Fatal(err)
+	if inc := incompleteOf(t, err); !slices.Equal(inc.Gaps.Unread, []string{"dmr-broken"}) || inc.Gaps.Truncated {
+		t.Errorf("incomplete = %+v, want dmr-broken unread and the refused page 3 taken for the end", inc)
 	}
 	mustValid(t, model.OriginDockerModelRunner, models)
 	// a, b, c; broken's tags fail and it is left out; page 3 is refused.
@@ -187,10 +187,11 @@ func TestDockerModelRunnerLoggedInFailsWhenALaterPageFails(t *testing.T) {
 		t.Errorf("logged in, page 2 failing: %d models returned with the error, want none", len(models))
 	}
 
-	// Anonymous, the same answer is how Docker Hub ends the listing.
+	// Anonymous, page 1 is all there would be anyway: it is returned, and
+	// the listing is not taken for whole.
 	models, err = (&DockerModelRunner{HubURL: srv.URL}).Fetch(context.Background(), opt)
-	if err != nil || len(models) != 2 {
-		t.Errorf("anonymous, page 2 failing: %d models, err %v; want the 2 of page 1 and no error", len(models), err)
+	if inc := incompleteOf(t, err); !inc.Gaps.Truncated || !strings.Contains(inc.Reason, "page 2") || len(models) != 2 {
+		t.Errorf("anonymous, page 2 failing: %d models, incomplete %+v; want the 2 of page 1, truncated", len(models), inc)
 	}
 }
 
@@ -280,6 +281,9 @@ func TestDockerModelRunnerLogsInToListPastTheAnonymousLimit(t *testing.T) {
 		}
 		return len(models)
 	}
+	none := func(context.Context) (string, string, error) {
+		return "", "", fmt.Errorf("%w (register one)", ErrNoDockerHubAccount)
+	}
 
 	if got := fetch(nil); got != 2 || logins() != 0 {
 		t.Errorf("no credentials: %d models, %d logins; want 2 and no login", got, logins())
@@ -287,16 +291,20 @@ func TestDockerModelRunnerLogsInToListPastTheAnonymousLimit(t *testing.T) {
 	if got := fetch(func(context.Context) (string, string, error) { return username, secret, nil }); got != 3 || logins() != 1 {
 		t.Errorf("accepted credentials: %d models, %d logins; want all 3 past the limit of 2, tags read with the token too", got, logins())
 	}
-	// Every way of having no usable account ends in the anonymous listing
-	// rather than in a failed fetch.
+	if got := fetch(none); got != 2 {
+		t.Errorf("no account registered: %d models, want the 2 of the anonymous listing", got)
+	}
+	// Every way of having an account that cannot be used ends in the
+	// anonymous listing rather than in a failed fetch, and is told.
 	for name, creds := range map[string]DockerHubCredentials{
 		"unreadable":       func(context.Context) (string, string, error) { return "", "", errors.New("sealed") },
 		"refused by Hub":   func(context.Context) (string, string, error) { return username, "wrong", nil },
 		"without a token":  func(context.Context) (string, string, error) { return username, "", nil },
 		"without the name": func(context.Context) (string, string, error) { return "", secret, nil },
 	} {
-		if got := fetch(creds); got != 2 {
-			t.Errorf("credentials %s: %d models, want the 2 of the anonymous listing", name, got)
+		models, err := (&DockerModelRunner{HubURL: srv.URL, Credentials: creds}).Fetch(context.Background(), opt)
+		if inc := incompleteOf(t, err); !inc.Gaps.Truncated || len(models) != 2 {
+			t.Errorf("credentials %s: %d models, incomplete %+v; want the 2 of the anonymous listing, truncated", name, len(models), inc)
 		}
 	}
 }

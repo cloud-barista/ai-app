@@ -515,6 +515,9 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
   `seed`, `manual` 모델은 지우지 않고, 설정에 있는 출처는 그 회차에 닿지 않거나 실패해도 모델을 그대로 둡니다.
 - **사람이 등록한 모델(`manual`)과 기본 모델(`seed`)은 수집이 건드리지 않습니다.** 수집한 모델을 `POST /aiapp/models` 로 고치면 그 모델은 `manual` 이 됩니다.
 - 출처에서 사라진 모델은 지우지 않고 `stale: true` 로 둡니다. `syncedAt` 은 출처에서 마지막으로 본 시각입니다.
+- **출처를 일부만 읽은 회차에는 못 읽은 모델을 `stale` 로 만들지 않고 그대로 둡니다.** 이유와 건수는 `GET /aiapp/catalog/sync` 의
+  `sources[].incomplete` 에, 그대로 둔 모델 수는 `counts.kept` 에 남습니다. 태그 조회가 `429` 나 `5xx` 로 실패했을 때, 등록된 Docker Hub
+  계정을 읽지 못했거나 로그인이 실패했을 때가 해당합니다. 출처가 모델을 하나도 주지 않으면 실패로 보고 `sources[].error` 에 남깁니다.
 - 런타임 인자(`runtimes[].args`)는 수집이 채우지 않습니다. 모델마다 띄워 봐야 아는 값이기 때문입니다.
 - **`runtimes[].verifiedAt`** 은 그 아티팩트를 그 런타임으로 배포해 노드가 `running` 이 된 마지막 시각입니다. 실제로 떠 본 적이 있는 모델만 보려면
   `GET /aiapp/models?verified=true` 입니다. dry-run 과 응용 배포는 남기지 않습니다.
@@ -525,7 +528,8 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
   `AIAPP_CATALOG_SYNC_ENABLED=false` 입니다.
 - `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다.
   `PUT /aiapp/credentials/dockerhub` 로 Docker Hub 계정을 등록해 두면 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai`
-  네임스페이스의 저장소를 전부 읽습니다. 계정을 읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
+  네임스페이스의 저장소를 전부 읽습니다. 계정을 읽지 못하거나 Docker Hub 가 받지 않으면 로그인 없이 읽고, 이유를 로그와
+  `sources[].incomplete` 에 남깁니다. 그 회차에는 못 읽은 모델이 `stale` 이 되지 않습니다. 등록된 계정이 없을 때는 앞 100개를 출처의 전부로 봅니다.
 - 계정은 AI-App 의 OpenBao(`AIAPP_VAULT_ADDR`)에 둡니다. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풀므로 따로 실행할 것이
   없습니다. 봉인은 AI-App 이 시작할 때 풀고, OpenBao 만 재시작된 경우에는 그 뒤 처음으로 계정을 읽거나 쓸 때(계정 API 호출이나 다음
   수집) 풉니다. 그 사이에는 봉인된 채로 있습니다. OpenBao 가 설정돼 있지 않거나 응답하지 않거나, 키 폴더(`AIAPP_VAULT_KEY_DIR`)를 열지 못했으면 계정 API 는 `503` 입니다.
@@ -544,9 +548,9 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 {"enabled": true, "running": false, "offline": false, "interval": "24h0m0s", "nextRunAt": "...",
  "sources": [
   {"name": "huggingface", "reachable": true, "fetched": 300,
-   "counts": {"added": 300, "updated": 0, "staled": 0, "skipped": 0, "invalid": 0}},
+   "counts": {"added": 300, "updated": 0, "staled": 0, "kept": 0, "skipped": 0, "invalid": 0}},
   {"name": "ollama", "reachable": false, "skipped": "unreachable",
-   "unreachable": "Head \"https://ollama.com\": context deadline exceeded", "fetched": 0, "counts": {"added": 0, "updated": 0, "staled": 0, "skipped": 0, "invalid": 0}}
+   "unreachable": "Head \"https://ollama.com\": context deadline exceeded", "fetched": 0, "counts": {"added": 0, "updated": 0, "staled": 0, "kept": 0, "skipped": 0, "invalid": 0}}
  ],
  "removed": {"kaggle": 100}}
 ```

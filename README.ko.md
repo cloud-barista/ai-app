@@ -400,7 +400,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_CATALOG_SYNC_INTERVAL` | `24h` | App | 수집 주기. 닿는 출처가 없으면 5분, 15분, 1시간 뒤 먼저 다시 시도 |
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | 쉼표로 나눈 출처: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. 뒤의 둘은 띄울 런타임이 아직 없어 기본으로 꺼 둠. 빠진 출처의 모델은 수집이 끝날 때마다 지움(`seed`, `manual` 은 지우지 않음) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | 출처마다(HF 는 태스크마다) 받는 모델 수 |
-| `AIAPP_VAULT_ADDR` | | App | 카탈로그 수집이 로그인할 Docker Hub 계정을 보관하는 OpenBao 주소. 계정이 있으면 로그인해서, Docker Hub 가 로그인하지 않은 요청에 보여 주는 100개를 넘겨 Docker Model Runner 모델을 읽음. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풂. 계정은 `PUT /aiapp/credentials/dockerhub` 로 등록. compose 에서는 기본값이 자기 `openbao` 서비스. 비어 있거나 OpenBao 가 응답하지 않거나 계정이 없으면 로그인 없이 읽음 |
+| `AIAPP_VAULT_ADDR` | | App | 카탈로그 수집이 로그인할 Docker Hub 계정을 보관하는 OpenBao 주소. 계정이 있으면 로그인해서, Docker Hub 가 로그인하지 않은 요청에 보여 주는 100개를 넘겨 Docker Model Runner 모델을 읽음. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풂. 계정은 `PUT /aiapp/credentials/dockerhub` 로 등록. compose 에서는 기본값이 자기 `openbao` 서비스. 비어 있거나 OpenBao 가 응답하지 않거나 계정이 없으면 로그인 없이 읽음. 계정을 읽지 못했거나 거절된 회차에는 어떤 모델도 `stale` 로 만들지 않고 `GET /aiapp/catalog/sync` 의 `sources[].incomplete` 에 이유를 남김 |
 | `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | 그 OpenBao 의 unseal 키와 루트 토큰을 두는 폴더. 같은 폴더에 만드는 RSA 키 쌍으로 암호화해 둠. 폴더를 통째로 읽을 수 있으면 OpenBao 를 열 수 있음. OpenBao 데이터와 함께 백업해야 함(한쪽만으로는 열 수 없음) |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | 업로드한 응용, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | 업로드 크기 상한 (256 MiB) |

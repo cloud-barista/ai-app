@@ -399,7 +399,7 @@ func TestRunRemovesEntriesOfSourcesNotConfigured(t *testing.T) {
 		for _, id := range ids {
 			models = append(models, fakeModel(origin, id))
 		}
-		if _, err := store.ApplySync(ctx, origin, models, at); err != nil {
+		if _, err := store.ApplySync(ctx, origin, models, modelcat.Gaps{}, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -431,5 +431,43 @@ func TestRunRemovesEntriesOfSourcesNotConfigured(t *testing.T) {
 	}
 	if n := len(store.List(ctx, modelcat.Filter{Origin: model.OriginOllama})); n != 2 {
 		t.Errorf("ollama entries after an unreachable run = %d, want 2", n)
+	}
+}
+
+// TestIncompleteFetchIsAppliedAndSaysWhy applies what a source could read,
+// leaves the rest as it was and records the reason; a source that gives
+// nothing at all has failed.
+func TestIncompleteFetchIsAppliedAndSaysWhy(t *testing.T) {
+	ctx := context.Background()
+	src := &fakeSource{name: model.OriginOllama, models: []model.Model{
+		fakeModel(model.OriginOllama, "ollama-a"), fakeModel(model.OriginOllama, "ollama-b")}}
+	r, _, store := newTestRunner([]Source{src}, time.Hour)
+	if err := r.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	src.models = []model.Model{fakeModel(model.OriginOllama, "ollama-c")}
+	src.err = &Incomplete{Gaps: modelcat.Gaps{Truncated: true}, Reason: "page 2: 503"}
+	if err := r.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := r.Status().Sources[0]
+	if got.Incomplete != "page 2: 503" || got.Error != "" || got.Counts != (modelcat.SyncCounts{Added: 1, Kept: 2}) {
+		t.Errorf("result = %+v, want the reason, no error, one added and two kept", got)
+	}
+
+	for name, err := range map[string]error{"nothing listed": nil, "nothing read": src.err} {
+		src.models, src.err = nil, err
+		if err := r.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Status().Sources[0]; got.Error == "" || got.Counts != (modelcat.SyncCounts{}) {
+			t.Errorf("%s: result = %+v, want an error and no counts", name, got)
+		}
+	}
+	for _, m := range store.List(ctx, modelcat.Filter{}) {
+		if m.Stale {
+			t.Errorf("%s is stale", m.ID)
+		}
 	}
 }

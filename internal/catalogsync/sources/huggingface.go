@@ -10,6 +10,7 @@ import (
 
 	"github.com/ish-hcc/ai-agent-proto/internal/catalogsync"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
+	"github.com/ish-hcc/ai-agent-proto/internal/modelcat"
 )
 
 // hfPipelineTags are the pipeline tags listed, in this order.
@@ -76,9 +77,11 @@ type hfFiles struct {
 // per pipeline tag; a repository listed under two tags is one model. The
 // download size of a repository with safetensors is the sum of its
 // *.safetensors files, read from its file list; it is left unknown when the
-// file list cannot be read.
+// file list cannot be read. No tag is without repositories, so an empty
+// listing of one makes the fetch incomplete.
 func (s *HuggingFace) Fetch(ctx context.Context, opt catalogsync.Options) ([]model.Model, error) {
 	var out []model.Model
+	var empty []string
 	index := map[string]int{}
 	for _, tag := range hfPipelineTags {
 		q := url.Values{}
@@ -92,6 +95,9 @@ func (s *HuggingFace) Fetch(ctx context.Context, opt catalogsync.Options) ([]mod
 		var list []hfModel
 		if err := getJSON(ctx, opt, s.BaseURL+"/api/models?"+q.Encode(), "", &list); err != nil {
 			return nil, err
+		}
+		if len(list) == 0 {
+			empty = append(empty, tag)
 		}
 		for _, hm := range list {
 			m, ok := hfToModel(hm, pipelineTasks[tag])
@@ -126,7 +132,14 @@ func (s *HuggingFace) Fetch(ctx context.Context, opt catalogsync.Options) ([]mod
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return keepValid(out), nil
+	out = keepValid(out)
+	if len(empty) > 0 {
+		return out, &catalogsync.Incomplete{
+			Gaps:   modelcat.Gaps{Truncated: true},
+			Reason: "the listing of " + strings.Join(empty, ", ") + " was empty",
+		}
+	}
+	return out, nil
 }
 
 // safetensorsGiB returns the summed size of the *.safetensors files of

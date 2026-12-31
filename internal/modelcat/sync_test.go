@@ -32,7 +32,7 @@ func TestApplySync(t *testing.T) {
 		fetched("qwen3-vl-8b", "Collides with the seed", "vllm"),
 		{ID: "hf-bad", Name: "No artifacts"},
 		fetched("hf-a", "A again", "vllm"),
-	}, first)
+	}, Gaps{}, first)
 	if err != nil {
 		t.Fatalf("ApplySync: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestApplySync(t *testing.T) {
 	second := first.Add(24 * time.Hour)
 	renamed := fetched("hf-a", "A renamed", "vllm", "ollama")
 	renamed.Artifacts[0].Runtimes[1].VerifiedAt = &second
-	counts, err = store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{renamed, fetched("hf-c", "From the source")}, second)
+	counts, err = store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{renamed, fetched("hf-c", "From the source")}, Gaps{}, second)
 	if err != nil {
 		t.Fatalf("ApplySync: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestApplySync(t *testing.T) {
 	}
 
 	third := second.Add(24 * time.Hour)
-	counts, err = store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{fetched("hf-a", "A"), fetched("hf-b", "B")}, third)
+	counts, err = store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{fetched("hf-a", "A"), fetched("hf-b", "B")}, Gaps{}, third)
 	if err != nil {
 		t.Fatalf("ApplySync: %v", err)
 	}
@@ -123,10 +123,10 @@ func TestApplySyncLeavesOtherSourcesAlone(t *testing.T) {
 	store := seeded(t, "")
 	at := time.Date(2026, 11, 4, 3, 0, 0, 0, time.UTC)
 	ollama := fetched("ollama-a", "Ollama A")
-	if _, err := store.ApplySync(ctx, model.OriginOllama, []model.Model{ollama}, at); err != nil {
+	if _, err := store.ApplySync(ctx, model.OriginOllama, []model.Model{ollama}, Gaps{}, at); err != nil {
 		t.Fatalf("ApplySync ollama: %v", err)
 	}
-	counts, err := store.ApplySync(ctx, model.OriginHuggingFace, nil, at)
+	counts, err := store.ApplySync(ctx, model.OriginHuggingFace, nil, Gaps{}, at)
 	if err != nil {
 		t.Fatalf("ApplySync huggingface: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestApplySyncKeepsDescriptionAndParameters(t *testing.T) {
 	m.Description = "A small model."
 	m.Artifacts[0].Parameters = "8.2B"
 	m.Artifacts[0].SizeGiB = 16.3
-	if _, err := store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{m}, time.Now()); err != nil {
+	if _, err := store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{m}, Gaps{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	reopened, _, err := Open(path)
@@ -177,7 +177,7 @@ func TestRemoveOtherOrigins(t *testing.T) {
 	}
 	at := time.Now()
 	for origin, id := range map[string]string{model.OriginHuggingFace: "hf-a", model.OriginNGC: "ngc-a", model.OriginKaggle: "kaggle-a"} {
-		if _, err := store.ApplySync(ctx, origin, []model.Model{fetched(id, id)}, at); err != nil {
+		if _, err := store.ApplySync(ctx, origin, []model.Model{fetched(id, id)}, Gaps{}, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -203,7 +203,7 @@ func TestRemoveOtherOrigins(t *testing.T) {
 func TestApplySyncRefusesNonSyncOrigins(t *testing.T) {
 	store := seeded(t, "")
 	for _, origin := range []string{"", model.OriginSeed, model.OriginManual, "unknown"} {
-		if _, err := store.ApplySync(context.Background(), origin, nil, time.Now()); err == nil {
+		if _, err := store.ApplySync(context.Background(), origin, nil, Gaps{}, time.Now()); err == nil {
 			t.Errorf("ApplySync(%q) = nil error, want refused", origin)
 		}
 	}
@@ -214,7 +214,7 @@ func TestMarkVerified(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	store := seeded(t, path)
 	synced := time.Date(2026, 11, 4, 3, 0, 0, 0, time.UTC)
-	if _, err := store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{fetched("hf-a", "A", "vllm", "ollama")}, synced); err != nil {
+	if _, err := store.ApplySync(ctx, model.OriginHuggingFace, []model.Model{fetched("hf-a", "A", "vllm", "ollama")}, Gaps{}, synced); err != nil {
 		t.Fatalf("ApplySync: %v", err)
 	}
 
@@ -255,5 +255,56 @@ func TestMarkVerified(t *testing.T) {
 	}
 	if got, _ := store.Get(ctx, "hf-a"); got.Artifacts[0].Runtimes[1].VerifiedAt != nil {
 		t.Errorf("a refused mark changed ollama: %v", got.Artifacts[0].Runtimes[1].VerifiedAt)
+	}
+}
+
+// TestApplySyncLeavesWhatWasNotReadAlone marks stale only what a fetch is
+// known not to have found.
+func TestApplySyncLeavesWhatWasNotReadAlone(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 11, 4, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		gaps   Gaps
+		counts SyncCounts
+		stale  string
+		bName  string
+	}{
+		{"everything read", Gaps{}, SyncCounts{Added: 1, Updated: 2, Staled: 2}, "hf-c,hf-d", "B new"},
+		// hf-b was read in part and hf-c not at all; hf-d is gone. hf-new was
+		// read in part too, which is better than no entry.
+		{"some unread", Gaps{Unread: []string{"hf-b", "hf-c", "hf-new"}}, SyncCounts{Added: 1, Updated: 1, Staled: 1, Kept: 2}, "hf-d", "B"},
+		{"truncated", Gaps{Truncated: true}, SyncCounts{Added: 1, Updated: 2, Kept: 2}, "", "B new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _, _ := Open("")
+			first := []model.Model{fetched("hf-a", "A"), fetched("hf-b", "B"), fetched("hf-c", "C"), fetched("hf-d", "D")}
+			if _, err := store.ApplySync(ctx, model.OriginHuggingFace, first, Gaps{}, at); err != nil {
+				t.Fatal(err)
+			}
+			second := []model.Model{fetched("hf-a", "A new"), fetched("hf-b", "B new"), fetched("hf-new", "New")}
+			counts, err := store.ApplySync(ctx, model.OriginHuggingFace, second, tc.gaps, at.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counts != tc.counts {
+				t.Errorf("counts = %+v, want %+v", counts, tc.counts)
+			}
+			var stale []string
+			for _, m := range store.List(ctx, Filter{}) {
+				if m.Stale {
+					stale = append(stale, m.ID)
+				}
+			}
+			if got := strings.Join(stale, ","); got != tc.stale {
+				t.Errorf("stale = %q, want %q", got, tc.stale)
+			}
+			if b, _ := store.Get(ctx, "hf-b"); b.Name != tc.bName {
+				t.Errorf("hf-b name = %q, want %q", b.Name, tc.bName)
+			}
+			if _, err := store.Get(ctx, "hf-new"); err != nil {
+				t.Errorf("Get hf-new = %v, want it added", err)
+			}
+		})
 	}
 }

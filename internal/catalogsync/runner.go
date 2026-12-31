@@ -17,6 +17,9 @@ import (
 // ErrRunning is returned when a run is asked for while one is in progress.
 var ErrRunning = errors.New("a catalog sync is already running")
 
+// errNoModels is the failure of a source that returned nothing at all.
+var errNoModels = errors.New("the source gave no model")
+
 // SkippedUnreachable is the reason recorded for a source whose host did not
 // answer the reachability check.
 const SkippedUnreachable = "unreachable"
@@ -100,6 +103,11 @@ type SourceResult struct {
 	// the source was skipped or its fetch failed: the catalog is not touched
 	// then.
 	Counts modelcat.SyncCounts `json:"counts"`
+	// Incomplete is why the last run read a part of the source only, such as
+	// a login that failed or records the source did not give, and how many.
+	// What was read is in the catalog; what was not is counted in
+	// counts.kept and not marked stale. Empty when everything was read.
+	Incomplete string `json:"incomplete,omitempty" example:"the tags of 3 of 210 repositories could not be read: GET https://hub.docker.com/v2/namespaces/ai/repositories/qwen3/tags: 429 Too Many Requests"`
 	// Error is why the last fetch from the source failed. Empty when it did
 	// not.
 	Error string `json:"error,omitempty" example:"huggingface: GET /api/models: 503 Service Unavailable"`
@@ -393,13 +401,26 @@ func (r *Runner) runOne(ctx context.Context, src Source, check Checker) SourceRe
 
 	models, err := safeFetch(ctx, src, r.opt)
 	result.Fetched = len(models)
+	var gaps modelcat.Gaps
+	var incomplete *Incomplete
+	if errors.As(err, &incomplete) {
+		gaps, err = incomplete.Gaps, nil
+		result.Incomplete = incomplete.Reason
+		log.Warn().Str("source", result.Name).Str("reason", incomplete.Reason).
+			Msg("Catalog sync read a part of the source only; the entries it did not read are left as they were")
+	}
+	if err == nil && len(models) == 0 {
+		// None of the sources is ever empty: the listing changed its form,
+		// or nothing it names could be read.
+		err = errNoModels
+	}
 	if err != nil {
 		result.Error = err.Error()
 		log.Warn().Err(err).Str("source", result.Name).Msg("Catalog sync source failed; its entries are left as they were")
 		return finish(result)
 	}
 
-	counts, err := r.store.ApplySync(ctx, src.Name(), models, started)
+	counts, err := r.store.ApplySync(ctx, src.Name(), models, gaps, started)
 	if err != nil {
 		result.Error = err.Error()
 		log.Error().Err(err).Str("source", result.Name).Msg("Failed to apply catalog sync")
@@ -407,7 +428,7 @@ func (r *Runner) runOne(ctx context.Context, src Source, check Checker) SourceRe
 	}
 	result.Counts = counts
 	log.Info().Str("source", result.Name).Int("fetched", result.Fetched).Int("added", counts.Added).
-		Int("updated", counts.Updated).Int("staled", counts.Staled).Int("skipped", counts.Skipped).
+		Int("updated", counts.Updated).Int("staled", counts.Staled).Int("kept", counts.Kept).Int("skipped", counts.Skipped).
 		Int("invalid", counts.Invalid).Msg("Catalog sync source finished")
 	return finish(result)
 }
