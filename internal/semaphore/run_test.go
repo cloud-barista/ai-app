@@ -573,10 +573,12 @@ func TestRunCancelledStillCleansUp(t *testing.T) {
 	fake.statuses = []string{StatusRunning}
 	c := newTestClient(t, fake, 5*time.Second)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	result, err := c.Run(ctx, testSpec())
-	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+	spec := testSpec()
+	spec.Progress = func(RunProgress) { cancel() }
+	result, err := c.Run(ctx, spec)
+	if err == nil || !strings.Contains(err.Error(), "context canceled") {
 		t.Fatalf("Run error = %v, want the context error", err)
 	}
 	if result.Status != StatusStopped {
