@@ -27,6 +27,11 @@ const SkippedUnreachable = "unreachable"
 // CheckTimeout bounds one reachability check.
 const CheckTimeout = 5 * time.Second
 
+// FetchTimeout bounds everything one source is asked for in one run. A run with
+// the default limit takes seconds to a few minutes; a source that answers
+// every request slowly must not keep the next source and the next run waiting.
+const FetchTimeout = 30 * time.Minute
+
 // offlineBackoff is how long the schedule waits after consecutive runs that
 // reached no source, each capped at the interval. The last step repeats.
 var offlineBackoff = []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour}
@@ -149,6 +154,8 @@ type Runner struct {
 	interval time.Duration
 	check    Checker
 	backoff  []time.Duration
+	// fetchTimeout bounds one fetch of one source.
+	fetchTimeout time.Duration
 
 	mu        sync.Mutex
 	running   bool
@@ -177,8 +184,11 @@ func NewRunner(store *modelcat.Store, sources []Source, opt Options, interval ti
 		interval: interval,
 		check:    CheckReachable,
 		backoff:  offlineBackoff,
-		results:  results,
-		base:     context.Background(),
+
+		fetchTimeout: FetchTimeout,
+
+		results: results,
+		base:    context.Background(),
 	}
 }
 
@@ -399,7 +409,12 @@ func (r *Runner) runOne(ctx context.Context, src Source, check Checker) SourceRe
 		return finish(result)
 	}
 
-	models, err := safeFetch(ctx, src, r.opt)
+	fetchCtx, cancel := context.WithTimeout(ctx, r.fetchTimeout)
+	models, err := safeFetch(fetchCtx, src, r.opt)
+	if err != nil && ctx.Err() == nil && fetchCtx.Err() != nil {
+		err = fmt.Errorf("stopped after %s: %w", r.fetchTimeout, err)
+	}
+	cancel()
 	result.Fetched = len(models)
 	var gaps modelcat.Gaps
 	var incomplete *Incomplete

@@ -524,6 +524,7 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 - 매번 출처마다 그 서버가 응답하는지 먼저 봅니다(5초). 응답하지 않는 출처는 건너뛰고 그 출처의 모델은 그대로 둡니다. 이유는
   `GET /aiapp/catalog/sync` 의 `sources[].unreachable` 에 남습니다(예: 인증서 오류, 시간 초과). 설정한 출처가 모두 닿지 않으면 5분, 15분, 1시간
   뒤에 먼저 다시 시도하고, 한 곳이라도 닿으면 원래 주기로 돌아갑니다.
+- 출처에 보낸 요청 하나는 2분, 출처 하나는 30분이 지나면 그만두고 다음 출처로 넘어갑니다. 30분을 넘긴 출처는 `sources[].error` 에 남습니다.
 - 출처마다 받는 수의 상한은 `AIAPP_CATALOG_SYNC_LIMIT`(기본 100)입니다. 양을 줄이는 값이지 거르는 기준이 아닙니다. 끄려면
   `AIAPP_CATALOG_SYNC_ENABLED=false` 입니다.
 - `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다.

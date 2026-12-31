@@ -3,6 +3,7 @@ package catalogsync
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -470,4 +471,59 @@ func TestIncompleteFetchIsAppliedAndSaysWhy(t *testing.T) {
 			t.Errorf("%s is stale", m.ID)
 		}
 	}
+}
+
+// TestDefaultClientGivesUpOnAStalledBody reads a body that stops half way
+// with the client a run uses when it is given none.
+func TestDefaultClientGivesUpOnAStalledBody(t *testing.T) {
+	client := Options{}.HTTPClient()
+	if client.Timeout != RequestTimeout || RequestTimeout <= 0 {
+		t.Fatalf("timeout of the default client = %s, want %s", client.Timeout, RequestTimeout)
+	}
+	short := *client
+	short.Timeout = 100 * time.Millisecond
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("half"))
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	resp, err := short.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Error("reading a stalled body = nil error, want the timeout of the client")
+	}
+}
+
+// TestSourceThatDoesNotEndIsStopped runs the next source and the next
+// scheduled run although the first source never returns by itself.
+func TestSourceThatDoesNotEndIsStopped(t *testing.T) {
+	stuck := &fakeSource{name: model.OriginHuggingFace, gate: make(chan struct{})}
+	next := &fakeSource{name: model.OriginOllama, models: []model.Model{fakeModel(model.OriginOllama, "ollama-a")}}
+	r, _, store := newTestRunner([]Source{stuck, next}, 20*time.Millisecond)
+	r.fetchTimeout = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Start(ctx)
+	for i := 0; i < 200 && next.calls.Load() < 2; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := next.calls.Load(); got < 2 {
+		t.Fatalf("fetches of the next source = %d, want it run in every scheduled run", got)
+	}
+	if got := r.Status().Sources[0]; !strings.Contains(got.Error, "stopped after 30ms") {
+		t.Errorf("result of the stuck source = %+v, want an error that says it was stopped", got)
+	}
+	if _, err := store.Get(ctx, "ollama-a"); err != nil {
+		t.Errorf("Get ollama-a: %v", err)
+	}
+	cancel()
+	waitIdle(t, r)
 }
