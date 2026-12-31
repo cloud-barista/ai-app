@@ -5,3 +5,10 @@ container-volume/
 # Read by docker compose on the host, never by the build. It holds tokens,
 # which do not belong in a build layer.
 .env
+
+# State of a server run from the checkout (go run): archives, uploaded
+# applications and the key that opens its OpenBao.
+data/
+
+# Settings of such a server. It may hold tokens like .env.
+conf/setup.env

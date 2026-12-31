@@ -84,7 +84,7 @@ sends nothing to Semaphore, and node control is blocked. The gate is a service s
 
 ### 1. Run it locally with no configuration (no cloud needed)
 
-Requires Go 1.26 or later.
+Requires Go 1.26 or later; use 1.26.12, 1.27.5 or later, which fix GO-2026-7037 and GO-2026-7039.
 
 ```sh
 git clone https://github.com/cloud-barista/ai-app.git
