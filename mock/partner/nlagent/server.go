@@ -50,6 +50,7 @@ func NewHandler(svc *agent.Service, agentCard *card.Card, token string, allowedH
 	e.Use(middleware.RequestID())
 	e.Use(rest.GuardBrowser(token, allowedHosts, ReadyPath))
 	e.Use(rest.RequireBearer(token, ReadyPath))
+	e.Use(rest.LimitBody)
 
 	g := e.Group(Prefix)
 	g.GET("/readyz", h.getReadyz)

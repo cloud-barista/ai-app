@@ -271,3 +271,20 @@ func TestOtherSitesAreRefusedWithoutAToken(t *testing.T) {
 		}
 	}
 }
+
+func TestIntentOverTheBodyLimit(t *testing.T) {
+	e := newOpenMock(t)
+	for _, chunked := range []bool{false, true} {
+		req := httptest.NewRequest(http.MethodPost, Prefix+"/ns/default/intents", strings.NewReader(strings.Repeat("a", 4<<20+1)))
+		req.Host = "localhost:8093"
+		req.Header.Set("Content-Type", "application/json")
+		if chunked {
+			req.ContentLength = -1
+		}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("chunked %t = %d %s, want 413", chunked, rec.Code, rec.Body.String())
+		}
+	}
+}
