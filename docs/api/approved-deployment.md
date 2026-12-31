@@ -87,3 +87,9 @@ jq '{
 업데이트는 직전 완료 또는 실패 Revision 다음 번호를 사용한다. 노드, 런타임 ID와 응용 이름으로 같은 배포 위치를 확인한다. 응용 버전만 바꾸면 추론 서비스를 재사용한다. vLLM의 `inference.inference.args`에 `["--max-num-seqs", "16"]`을 넣으면 추론 서비스를 재배포하고 응용을 새 추론 배포에 연결한다. 이전 구성으로 복구할 때는 호환성을 확인한 뒤 해당 구성을 새 Revision으로 승인한다.
 
 승인 본문은 AI-Ops의 `runs/aiapp-apply/{correlation_id}/{revision}.json`, 실행 단계 기록은 엔진 아카이브의 `approved-deployments/apply/runs.jsonl`에 저장한다. 배포 서비스는 제출 ID가 같은 요청을 한 번만 수락하고, 현재 배포 ID가 승인된 이전 ID와 달라졌으면 교체를 거부한다.
+
+## 승인 기록이 손상됐을 때
+
+디스크가 가득 차거나 전원이 끊겨 기록이 줄 중간에서 끊기면, 엔진은 그 줄을 건너뛰고 줄 번호를 로그에 경고로 남긴다. 건너뛴 줄이 같은 Flow의 더 새로운 상태일 수 있으면 `stage_approved_deployment`와 `apply_approved_revision`은 `line N of the approval journal ... is damaged` 오류로 거절한다. 이미 적용한 Revision을 새 배포 ID로 다시 적용하지 않기 위해서다. 줄에서 Flow와 Revision을 읽을 수 있으면 그 Flow만, 읽을 수 없으면 그 뒤로 기록이 없는 모든 Flow가 거절된다. 끊긴 줄이 마지막으로 읽히는 기록과 같은 Revision이면 예약한 제출 ID가 남아 있으므로 같은 요청으로 이어서 진행한다.
+
+복구할 때는 엔진을 멈추고 `GET /aiapp/deployments`의 배포 기록과 노드에서 실행 중인 배포를 기록과 대조한다. 그 Flow의 더 새로운 배포가 없으면 해당 줄을 지우고 엔진을 다시 시작한다. 배포가 있으면 줄을 지우고, 그 배포를 `DELETE /aiapp/deployments/{id}`로 내린 뒤 새 `correlationId`로 준비부터 다시 진행한다.

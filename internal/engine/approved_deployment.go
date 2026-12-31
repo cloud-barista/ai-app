@@ -177,9 +177,18 @@ func (s *approvedDeployments) submit(ctx context.Context, nsID string, input jso
 func (s *approvedDeployments) reserve(record *approvedDeploymentRecord) (*approvedDeploymentRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	previous, found, err := s.records.Find(func(r *approvedDeploymentRecord) bool {
+	previous, found, damaged, err := s.records.FindDamaged(func(r *approvedDeploymentRecord) bool {
 		return r.CorrelationID == record.CorrelationID
 	})
+	if err == nil {
+		revision := 0
+		if found {
+			revision = previous.Revision
+		}
+		if err := checkJournal(s.records.Path(), record.CorrelationID, revision, damaged); err != nil {
+			return nil, err
+		}
+	}
 	if err == nil && found {
 		if previous.Namespace != record.Namespace || previous.RequestHash != record.RequestHash {
 			return nil, errors.New("correlationId already has a different approved request")

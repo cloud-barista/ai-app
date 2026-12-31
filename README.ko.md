@@ -416,7 +416,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | App | 배포 성공 뒤 서빙 포트를 엶 |
 | `AIAPP_RECOMMENDER_MODEL` / `_APP` | | App | `internal/recommend` 에 등록된 추천 구현 이름. 비면 `501`, 모르는 이름이면 기동 거부 |
 | `AIAPP_DEPLOYMENT_STORE_FILE` | | App | 배포 기록 파일. 이전 기동에서 진행 중이던 기록은 `interrupted` 가 됨 |
-| `AIAPP_ENGINE_ARCHIVE_DIR` | `./data/engine-archive` | Engine | 엔진 실행 기록 |
+| `AIAPP_ENGINE_ARCHIVE_DIR` | `./data/engine-archive` | Engine | 엔진 실행 기록. `status` 실행이 읽은 태스크 출력은 playbook 마다 마지막 50줄까지만 저장하고, 전체는 AI-App 에 있음 |
 | `AIAPP_ENGINE_REGISTRY_URL` / `_TOKEN` | | Engine | 기동할 때 엔진 카드를 등록할 에이전트 레지스트리 |
 | `AIAPP_MOCK_RECOMMENDER_PORT` / `_TOKEN` | `8092` | Rec | 모의 추천 API 포트와 bearer 토큰 |
 | `AIAPP_MOCK_NL_PORT` | `8093` | NL | 모의 자연어 에이전트 포트 |

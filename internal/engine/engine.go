@@ -441,13 +441,58 @@ func (r *runner) finish() *Run {
 		run.Message = r.message
 	}
 
-	if err := r.engine.runs.Append(*run); err != nil {
+	if err := r.engine.runs.Append(archived(*run)); err != nil {
 		// The run already happened; losing its record costs the archive an
 		// input, so it is logged loudly rather than failing the caller.
 		log.Error().Err(err).Str("runId", run.RunID).Msg("Failed to archive engine run")
 	} else {
 		log.Info().Str("runId", run.RunID).Str("workflow", run.Workflow).Str("nsId", run.Namespace).
 			Str("status", string(run.Status)).Int("steps", len(run.Steps)).Msg("Archived engine run")
+	}
+	return run
+}
+
+// The archive keeps this much of the task output get_deployment_logs gives: the
+// end of each playbook's output, with long lines cut.
+const (
+	archivedLogLines    = 50
+	archivedLogLineSize = 1024
+)
+
+// archived is run as the archive keeps it: with the end of the task output
+// only. AI-App keeps the whole of it with the deployment.
+func archived(run Run) Run {
+	run.Steps = append([]Step{}, run.Steps...)
+	for i := range run.Steps {
+		step := &run.Steps[i]
+		if step.Tool != toolGetDeploymentLogs || len(step.Output) == 0 {
+			continue
+		}
+		var logs model.NodeDeploymentLogs
+		if json.Unmarshal(step.Output, &logs) != nil {
+			continue
+		}
+		cut := false
+		for _, node := range logs.Nodes {
+			for j := range node.Steps {
+				lines := node.Steps[j].Output
+				if over := len(lines) - archivedLogLines; over > 0 {
+					lines, cut = lines[over:], true
+				}
+				for k, line := range lines {
+					if len(line) > archivedLogLineSize {
+						lines[k], cut = strings.ToValidUTF8(line[:archivedLogLineSize], "")+"...", true
+					}
+				}
+				node.Steps[j].Output = lines
+			}
+		}
+		if !cut {
+			continue
+		}
+		if output, err := json.Marshal(logs); err == nil {
+			step.Output = output
+		}
 	}
 	return run
 }

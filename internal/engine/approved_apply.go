@@ -129,9 +129,9 @@ func (s *approvedApplies) submit(_ context.Context, nsID string, raw json.RawMes
 	if s.ctx.Err() != nil {
 		return nil, errors.New("the apply worker is stopping")
 	}
-	record, found, err := s.records.Find(func(r *applyRecord) bool { return r.CorrelationID == req.CorrelationID })
+	record, found, err := s.newest(func(r *applyRecord) bool { return r.CorrelationID == req.CorrelationID }, req.CorrelationID)
 	if err != nil {
-		return nil, errors.New("the apply journal could not be read")
+		return nil, err
 	}
 	target := req.Inference.Targets[0].Key()
 	if found && (record.Namespace != nsID || record.Target != target ||
@@ -172,6 +172,24 @@ func (s *approvedApplies) submit(_ context.Context, nsID string, raw json.RawMes
 	s.active[target] = req.CorrelationID
 	go s.apply(*record)
 	return record.applyReceipt, nil
+}
+
+// newest finds the newest record of flow that match accepts, and refuses when a
+// damaged line of the journal may hold a newer one.
+func (s *approvedApplies) newest(match func(*applyRecord) bool, flow string) (*applyRecord, bool, error) {
+	record, found, damaged, err := s.records.FindDamaged(match)
+	if err != nil {
+		log.Error().Err(err).Str("correlationId", flow).Msg("Failed to read the apply journal")
+		return nil, false, errors.New("the apply journal could not be read")
+	}
+	revision := 0
+	if found {
+		revision = record.Revision
+	}
+	if err := checkJournal(s.records.Path(), flow, revision, damaged); err != nil {
+		return nil, false, err
+	}
+	return record, found, nil
 }
 
 func validateApprovedApply(nsID string, req approvedApplyRequest) error {

@@ -113,9 +113,9 @@ func (s *approvedApplies) observeWindow(ctx context.Context, nsID string, q obse
 func (s *approvedApplies) observedApply(nsID string, q observationQuery) (*applyRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	record, found, err := s.records.Find(func(r *applyRecord) bool {
+	record, found, err := s.newest(func(r *applyRecord) bool {
 		return r.CorrelationID == q.CorrelationID && r.Namespace == nsID
-	})
+	}, q.CorrelationID)
 	if err != nil || !found || record.Revision != q.Revision || record.Status != applySucceeded || s.active[record.Target] != "" {
 		return nil, errors.New("the requested revision is not the currently settled apply")
 	}

@@ -39,7 +39,8 @@ type fakeApp struct {
 	progress []string
 	// records are deployments that exist before the test, by id.
 	records map[string]model.NodeDeployment
-	// created counts create_deployment calls; ids are dep-1, dep-2 and so on.
+	// created counts the deployments create_deployment made; ids are dep-1,
+	// dep-2 and so on, or the ID of a submission, which makes one only once.
 	created int
 	// control is the status control_node gives every node. Empty answers
 	// blocked under dry run and done otherwise.
@@ -187,8 +188,17 @@ func (f *fakeApp) registry() *tools.Registry {
 			return nil, err
 		}
 		f.mu.Lock()
+		if s := req.Submission; s != nil {
+			if d, ok := f.records[s.ID]; ok {
+				f.mu.Unlock()
+				return d, nil
+			}
+		}
 		f.created++
 		id := fmt.Sprintf("dep-%d", f.created)
+		if req.Submission != nil {
+			id = req.Submission.ID
+		}
 		f.requests = append(f.requests, req)
 		f.mu.Unlock()
 		if f.dryRun {
@@ -209,7 +219,7 @@ func (f *fakeApp) registry() *tools.Registry {
 		if !ok {
 			return nil, errors.New("deployment not found: " + id)
 		}
-		if strings.HasPrefix(id, "dep-") {
+		if strings.HasPrefix(id, "dep-") || d.Request.Submission != nil {
 			return deployment(id, f.nextStatus(), false, d.Request), nil
 		}
 		return d, nil
