@@ -23,7 +23,8 @@ const (
 
 // Store holds deployment records in memory and, when a file path is given,
 // writes them all to one JSON file after every change, the way the model
-// catalog is kept.
+// catalog is kept. The task output of their steps goes to files of its own
+// (see outputDirFor).
 type Store struct {
 	mu      sync.RWMutex
 	path    string
@@ -35,6 +36,8 @@ type Store struct {
 // Version 2 names a deployment whose playbooks run deploying and one whose
 // every node was deployed running. A file without a version is version 1,
 // which named them running and succeeded; OpenStore renames them on load.
+// A version 2 file may also hold task output, as this service once wrote it;
+// OpenStore moves that to its own files.
 const storeVersion = 2
 
 // storeFile is the layout of the store file.
@@ -87,6 +90,7 @@ func OpenStore(path string) (*Store, error) {
 	}
 
 	interrupted := 0
+	outputMoved := false
 	now := time.Now().UTC()
 	for i := range body.Deployments {
 		d := body.Deployments[i]
@@ -99,15 +103,23 @@ func OpenStore(path string) (*Store, error) {
 		if markInterrupted(&d, now) {
 			interrupted++
 		}
+		moved, err := s.moveOutput(&d)
+		if err != nil {
+			return nil, err
+		}
+		outputMoved = outputMoved || moved
 		s.records[d.ID] = &d
 	}
-	if interrupted > 0 || version < storeVersion {
+	if interrupted > 0 || outputMoved || version < storeVersion {
 		if err := s.save(); err != nil {
 			return nil, err
 		}
 	}
 	if version < storeVersion {
 		log.Info().Str("file", path).Int("from", version).Int("to", storeVersion).Msg("Migrated deployment records")
+	}
+	if outputMoved {
+		log.Info().Str("file", path).Str("dir", outputDirFor(path)).Msg("Moved task output out of the deployment records")
 	}
 	if interrupted > 0 {
 		log.Warn().Int("count", interrupted).Msg("Marked deployments left deploying by a previous start as interrupted")
@@ -188,6 +200,9 @@ func (s *Store) Create(d model.NodeDeployment) error {
 			return &model.ValidationError{Message: "the approved deployment does not match the current placement revision"}
 		}
 	}
+	if _, err := s.moveOutput(copied); err != nil {
+		return err
+	}
 	s.records[d.ID] = copied
 	if err := s.save(); err != nil {
 		delete(s.records, d.ID)
@@ -245,10 +260,11 @@ func (s *Store) Update(id string, change func(*model.NodeDeployment)) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	change(d)
-	return s.save()
+	_, outputErr := s.moveOutput(d)
+	return errors.Join(outputErr, s.save())
 }
 
-// Get reads a copy of one record.
+// Get reads a copy of one record without task output.
 func (s *Store) Get(id string) (*model.NodeDeployment, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -256,19 +272,19 @@ func (s *Store) Get(id string) (*model.NodeDeployment, bool) {
 	if !ok {
 		return nil, false
 	}
-	copied, err := clone(d)
+	copied, err := clone(withoutOutput(d))
 	if err != nil {
 		return nil, false
 	}
 	return copied, true
 }
 
-// List reads a copy of every record, newest first.
+// List reads a copy of every record without task output, newest first.
 func (s *Store) List() []model.NodeDeployment {
 	s.mu.RLock()
 	out := make([]model.NodeDeployment, 0, len(s.records))
 	for _, d := range s.records {
-		if copied, err := clone(d); err == nil {
+		if copied, err := clone(withoutOutput(d)); err == nil {
 			out = append(out, *copied)
 		}
 	}
@@ -301,16 +317,25 @@ func (s *Store) save() error {
 		return fmt.Errorf("failed to encode deployment records: %w", err)
 	}
 
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, dirPerm); err != nil {
-		return fmt.Errorf("failed to prepare deployment record directory %q: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(s.path)+".*.tmp")
-	if err != nil {
+	if err := writeFileAtomic(s.path, append(encoded, '\n')); err != nil {
 		return fmt.Errorf("failed to write deployment records: %w", err)
 	}
+	return nil
+}
+
+// writeFileAtomic writes content beside path and renames it over path,
+// creating the folder of path when it is missing.
+func writeFileAtomic(path string, content []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return fmt.Errorf("failed to prepare directory %q: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
 	tmpName := tmp.Name()
-	_, writeErr := tmp.Write(append(encoded, '\n'))
+	_, writeErr := tmp.Write(content)
 	closeErr := tmp.Close()
 	if writeErr == nil {
 		writeErr = closeErr
@@ -319,11 +344,11 @@ func (s *Store) save() error {
 		writeErr = os.Chmod(tmpName, filePerm)
 	}
 	if writeErr == nil {
-		writeErr = os.Rename(tmpName, s.path)
+		writeErr = os.Rename(tmpName, path)
 	}
 	if writeErr != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("failed to write deployment records %q: %w", s.path, writeErr)
+		return fmt.Errorf("failed to write %q: %w", path, writeErr)
 	}
 	return nil
 }

@@ -304,7 +304,7 @@ func (s *Service) existingSubmission(req model.NodeDeploymentReq) (*model.NodeDe
 	if !bytes.Equal(stored, proposed) {
 		return nil, &model.ValidationError{Message: "submission ID is bound to a different deployment request"}
 	}
-	withoutOutput(d)
+	hideSubmitted(d)
 	return d, nil
 }
 
@@ -694,12 +694,9 @@ func (s *Service) deployNode(ctx context.Context, id string, idx int, req *model
 			return
 		}
 	}
-	s.updateNode(id, idx, func(n *model.NodeDeployResult) {
-		n.GPUCheck = gpuCheckEvidence(n.Steps)
-		if len(ports) > 0 {
-			setPhase(n, PhaseOpeningPorts, time.Now().UTC())
-		}
-	})
+	if len(ports) > 0 {
+		s.setPhase(id, idx, PhaseOpeningPorts)
+	}
 	s.openNodePorts(ctx, id, idx, target.NsID, node, ports)
 	s.finishNode(id, idx, model.NodeDeployRunning, "")
 	logger.Info().Msg("Node deployment succeeded")
@@ -820,6 +817,10 @@ func (s *Service) runStep(ctx context.Context, id string, idx int, spec semaphor
 				st.CurrentTask = task
 			}
 			st.CleanupErrors = result.CleanupErrors
+			// Read here, while the step still holds its output.
+			if err == nil && result.Succeeded() && spec.Playbook == PlaybookComposeUp {
+				n.GPUCheck = gpuCheckEvidence(n.Steps[stepIdx : stepIdx+1])
+			}
 		}
 		if err != nil {
 			st.Error = err.Error()
@@ -1044,7 +1045,7 @@ func (s *Service) Get(ctx context.Context, id string) (*model.NodeDeployment, er
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	withoutOutput(d)
+	hideSubmitted(d)
 	return d, nil
 }
 
@@ -1081,7 +1082,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) []model.NodeDeplo
 		if !filter.matches(&d) {
 			continue
 		}
-		withoutOutput(&d)
+		hideSubmitted(&d)
 		list = append(list, d)
 	}
 	return list
@@ -1089,7 +1090,10 @@ func (s *Service) List(ctx context.Context, filter ListFilter) []model.NodeDeplo
 
 // Logs reads the task output of every node of a deployment.
 func (s *Service) Logs(ctx context.Context, id string) (*model.NodeDeploymentLogs, error) {
-	d, ok := s.store.Get(id)
+	d, ok, err := s.store.GetWithOutput(id)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -1104,15 +1108,15 @@ func (s *Service) Logs(ctx context.Context, id string) (*model.NodeDeploymentLog
 	return out, nil
 }
 
-func withoutOutput(d *model.NodeDeployment) {
+// hideSubmitted takes the API key and the compose file, which holds it, out of
+// the record of an approved submission.
+func hideSubmitted(d *model.NodeDeployment) {
+	if d.Request.Submission == nil {
+		return
+	}
 	for i := range d.Nodes {
-		if d.Request.Submission != nil {
-			d.Nodes[i].APIKey = ""
-			d.Nodes[i].Compose = ""
-		}
-		for j := range d.Nodes[i].Steps {
-			d.Nodes[i].Steps[j].Output = nil
-		}
+		d.Nodes[i].APIKey = ""
+		d.Nodes[i].Compose = ""
 	}
 }
 

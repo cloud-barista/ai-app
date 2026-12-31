@@ -385,7 +385,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | Where deployment files are staged. Semaphore must see the same absolute path |
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | Open serving ports on the node's security groups |
 | `AIAPP_MODEL_STORE_FILE` | (empty: memory) | JSON file that keeps the model catalog |
-| `AIAPP_DEPLOYMENT_STORE_FILE` | (empty: memory) | JSON file that keeps deployment records |
+| `AIAPP_DEPLOYMENT_STORE_FILE` | (empty: memory) | JSON file that keeps deployment records. Playbook logs go to the folder beside it, `<name>-logs/` |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | Uploaded applications |
 | `AIAPP_CATALOG_SYNC_ENABLED` | `true` | Sync the model catalog from public sources at startup and every `AIAPP_CATALOG_SYNC_INTERVAL` (`24h`) |
 

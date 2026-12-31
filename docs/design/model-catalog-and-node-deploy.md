@@ -218,7 +218,8 @@ AI-App 컨테이너와 Semaphore 컨테이너가 같은 볼륨을 같은 경로�
 `deploying`, 모든 노드에서 확인이 끝나면 `running` 이다. `running` 은 배포가 끝난 시점의 결과이고, 그 뒤 노드를 다시 보지는 않는다.
 배포 기록 파일에는 형식 버전(`version`)을 적는다. 버전이 없는 파일(진행 중 `running`, 성공 `succeeded` 로 적던 형식)은 읽을 때
 `running` 을 `deploying` 으로, `succeeded` 를 `running` 으로 바꿔 다시 쓰고, `deploying` 이 된 기록은 다른 진행 중 기록처럼
-`interrupted` 로 둔다. 아카이브 줄은 적힌 그대로 둔다.
+`interrupted` 로 둔다. 아카이브 줄은 적힌 그대로 둔다. 진행이 바뀔 때마다 기록 파일 전체를 다시 쓰므로, 크기의 대부분인 playbook
+로그는 파일 옆 `-logs/<배포 id>/` 폴더에 단계마다 따로 둔다.
 
 ![배포 기록의 상태](../figures/09-deploy-states.svg)
 

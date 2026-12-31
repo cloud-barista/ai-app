@@ -361,7 +361,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | 배포 파일을 두는 곳. Semaphore 도 같은 절대경로로 봐야 함 |
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | 노드 보안 그룹에 서빙 포트를 엶 |
 | `AIAPP_MODEL_STORE_FILE` | (비면 메모리) | 모델 카탈로그를 저장하는 JSON 파일 |
-| `AIAPP_DEPLOYMENT_STORE_FILE` | (비면 메모리) | 배포 기록을 저장하는 JSON 파일 |
+| `AIAPP_DEPLOYMENT_STORE_FILE` | (비면 메모리) | 배포 기록을 저장하는 JSON 파일. playbook 로그는 그 옆 `<이름>-logs/` 폴더에 둠 |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | 업로드한 응용 |
 | `AIAPP_CATALOG_SYNC_ENABLED` | `true` | 기동할 때와 `AIAPP_CATALOG_SYNC_INTERVAL`(`24h`)마다 공개 출처에서 모델 카탈로그 수집 |
 
