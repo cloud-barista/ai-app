@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -437,20 +438,20 @@ func TestClientSavesTheKeyOfAnInitializationItsCallerLeft(t *testing.T) {
 	// answer with the unseal key is read.
 	ctx, cancel := context.WithCancel(context.Background())
 	bao.onInit = cancel
-	if err := c.Prepare(ctx); err == nil {
-		t.Fatal("Prepare = nil, want it to end with its context")
+	if err := c.Prepare(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Prepare = %v, want it to end with its context", err)
+	}
+	// The next caller finds an OpenBao it can open: it waits for what the
+	// first one started.
+	if err := c.Prepare(context.Background()); err != nil {
+		t.Fatalf("Prepare after the caller left = %v, want ready", err)
 	}
 	if bao.inits != 1 || keys.unsealKey != bao.unsealKey || keys.rootToken != bao.rootToken {
 		t.Fatalf("inits %d, key saved %v; want the key of the one initialization saved although the caller left",
 			bao.inits, keys.unsealKey == bao.unsealKey)
 	}
-
-	// The next caller finds an OpenBao it can open.
-	if err := c.Prepare(context.Background()); err != nil {
-		t.Fatalf("Prepare after the caller left = %v, want ready", err)
-	}
-	if bao.inits != 1 || bao.sealed {
-		t.Errorf("inits %d, sealed %v; want the same OpenBao, unsealed", bao.inits, bao.sealed)
+	if bao.sealed {
+		t.Error("OpenBao was left sealed")
 	}
 }
 
@@ -502,5 +503,88 @@ func TestClientRefusesAMountThatIsNotKVv2(t *testing.T) {
 	bao.mounts["secret"] = "1"
 	if err := c.Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), "not a KV v2") {
 		t.Errorf("Prepare = %v, want it to refuse a KV v1 mount at secret/", err)
+	}
+}
+
+// TestCallersDoNotQueueBehindAnOpenBaoThatHangs has an OpenBao that takes
+// connections and never answers: callers share the wait for it, one with a
+// deadline leaves at its deadline, and Close does not wait for it.
+func TestCallersDoNotQueueBehindAnOpenBaoThatHangs(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c := New("http://"+l.Addr().String(), &memKeys{})
+	const timeout = time.Second
+	c.http.Timeout = timeout
+
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			if _, err := c.ReadKV(context.Background(), DockerHubPath); !errors.Is(err, ErrUnavailable) {
+				t.Errorf("ReadKV = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout/10)
+		defer cancel()
+		if _, err := c.ReadKV(ctx, DockerHubPath); err == nil {
+			t.Error("ReadKV with a deadline = nil error")
+		}
+		if took := time.Since(start); took > timeout/2 {
+			t.Errorf("a caller with a deadline of %s returned after %s", timeout/10, took)
+		}
+	})
+	wg.Wait()
+	if took := time.Since(start); took > 2*timeout {
+		t.Errorf("6 callers at once took %s, want about the %s of one", took, timeout)
+	}
+
+	go func() { _, _ = c.ReadKV(context.Background(), DockerHubPath) }()
+	time.Sleep(timeout / 10)
+	start = time.Now()
+	if !c.Close(5*time.Second) || time.Since(start) > timeout/2 {
+		t.Errorf("Close with nothing being initialized took %s", time.Since(start))
+	}
+}
+
+// TestAKVCallDoesNotHoldUpAnother answers one read late: another read and
+// Close go on meanwhile.
+func TestAKVCallDoesNotHoldUpAnother(t *testing.T) {
+	bao := newFakeBao()
+	reached, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/slow") {
+			close(reached)
+			<-release
+		}
+		bao.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, &memKeys{})
+	if err := c.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	slow := make(chan error, 1)
+	go func() {
+		_, err := c.ReadKV(context.Background(), "slow")
+		slow <- err
+	}()
+	<-reached
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := c.ReadKV(ctx, DockerHubPath); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ReadKV beside a slow one = %v, want its answer", err)
+	}
+	if !c.Close(time.Second) {
+		t.Error("Close = false with nothing being initialized")
+	}
+	close(release)
+	if err := <-slow; !errors.Is(err, ErrNotFound) {
+		t.Errorf("the slow ReadKV = %v, want its answer although Close was called", err)
 	}
 }
