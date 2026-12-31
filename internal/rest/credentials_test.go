@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -232,5 +233,28 @@ func TestDockerHubCredentialRoutesNeedTheBearerToken(t *testing.T) {
 	}
 	if rec := do(s, http.MethodGet, path, "Bearer operator-token"); rec.Code != http.StatusOK {
 		t.Errorf("GET with the bearer token = %d, want 200", rec.Code)
+	}
+}
+
+// TestCredentialFailuresDoNotNameTheOpenBao checks the message of a failure:
+// it says what is wrong and leaves the address to the server log.
+func TestCredentialFailuresDoNotNameTheOpenBao(t *testing.T) {
+	const addr = "http://openbao.internal:8200"
+	for _, tc := range []struct {
+		err  error
+		code int
+		want string
+	}{
+		{fmt.Errorf("%w (%s)", openbao.ErrUnavailable, addr), http.StatusServiceUnavailable, "OpenBao does not answer"},
+		{fmt.Errorf("%s: %w", addr, openbao.ErrForeign), http.StatusServiceUnavailable, "holds no unseal key for it"},
+		{fmt.Errorf("the OpenBao key store cannot be written: %s", addr), http.StatusBadGateway, "see the server log"},
+	} {
+		s := newCredentialServer(t, &memSecrets{err: tc.err})
+		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+			rec := sendNodeJSON(s, method, "/aiapp/credentials/dockerhub", `{"username":"u","token":"t"}`)
+			if body := rec.Body.String(); rec.Code != tc.code || !strings.Contains(body, tc.want) || strings.Contains(body, "openbao.internal") {
+				t.Errorf("%s when the store fails with %q = %d %s, want %d with %q and no address", method, tc.err, rec.Code, body, tc.code, tc.want)
+			}
+		}
 	}
 }

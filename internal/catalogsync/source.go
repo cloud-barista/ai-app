@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
+	"github.com/ish-hcc/ai-agent-proto/internal/modelcat"
 )
 
 // Source reads one public model source.
@@ -24,15 +26,39 @@ type Source interface {
 	// to Name(). An artifact lists a runtime only when a mechanical rule
 	// says that runtime loads it; otherwise its runtimes are empty and it
 	// cannot be deployed.
+	//
+	// A fetch that could read a part only returns that part with an
+	// *Incomplete error, and one that read nothing any other error.
 	Fetch(ctx context.Context, opt Options) ([]model.Model, error)
 }
+
+// Incomplete is the error of a Fetch that returns models all the same: they
+// are what could be read of the source, and Gaps is what could not.
+type Incomplete struct {
+	// Gaps keeps what was not read from being marked stale.
+	Gaps modelcat.Gaps
+	// Reason says what was not read, how much of it and why. It is given out
+	// by the API.
+	Reason string
+}
+
+// Error implements error.
+func (e *Incomplete) Error() string { return e.Reason }
+
+// RequestTimeout bounds one request to a source, the reading of its body
+// included.
+const RequestTimeout = 2 * time.Minute
+
+// defaultClient is the client of a fetch that is given none.
+var defaultClient = &http.Client{Timeout: RequestTimeout}
 
 // Options bounds one fetch.
 type Options struct {
 	// Limit caps how many models one listing returns (per task where the
 	// source lists by task). It bounds volume; it is not a quality filter.
 	Limit int
-	// Client does the HTTP requests. Nil uses http.DefaultClient.
+	// Client does the HTTP requests. Nil uses one that gives up on
+	// a request after RequestTimeout.
 	Client *http.Client
 }
 
@@ -41,7 +67,7 @@ func (o Options) HTTPClient() *http.Client {
 	if o.Client != nil {
 		return o.Client
 	}
-	return http.DefaultClient
+	return defaultClient
 }
 
 var idUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)

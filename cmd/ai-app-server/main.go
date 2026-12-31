@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -126,12 +127,17 @@ func main() {
 				func(ctx context.Context) (string, string, error) {
 					secret, err := bao.ReadKV(ctx, openbao.DockerHubPath)
 					if errors.Is(err, openbao.ErrNotFound) {
-						return "", "", errors.New("no Docker Hub account is registered (PUT /aiapp/credentials/dockerhub)")
+						return "", "", fmt.Errorf("%w (PUT /aiapp/credentials/dockerhub)", sources.ErrNoDockerHubAccount)
 					}
 					if err != nil {
 						return "", "", err
 					}
 					return secret.Values["username"], secret.Values["token"], nil
+				}))
+		} else if keyStoreFailed {
+			sourceOptions = append(sourceOptions, sources.WithDockerHubCredentials(
+				func(context.Context) (string, string, error) {
+					return "", "", errors.New("the OpenBao key store could not be opened")
 				}))
 		}
 		syncSources, err := sources.New(cfg.CatalogSync.Sources, sourceOptions...)
@@ -250,7 +256,7 @@ func main() {
 	default:
 		// The first run of the sync waits a moment for OpenBao: a run that
 		// starts before it is unsealed lists Docker Hub anonymously, and
-		// what that leaves out is marked stale until the next run.
+		// what that leaves out is missing until the next run.
 		syncRunner.SetBeforeFirstRun(waitForOpenBao)
 		syncRunner.Start(syncCtx)
 	}

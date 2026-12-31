@@ -68,9 +68,11 @@ services:
       volume-init:
         condition: service_completed_successfully
       # Started, not healthy: AI-App runs without OpenBao and waits for it
-      # itself.
+      # itself. Not required, so that it also starts with OpenBao turned off
+      # (AIAPP_OPENBAO_PROFILE).
       openbao:
         condition: service_started
+        required: false
     ports:
       - "${AIAPP_SERVER_PORT:-8090}:8090"
     environment:
@@ -342,6 +344,13 @@ services:
   semaphore:
     image: semaphoreui/semaphore:v2.12.17
     container_name: aiapp-semaphore
+    # Told to stop, the script keeps the server up until AI-App has ended, so
+    # that running deployments can still stop their tasks and delete their SSH
+    # keys. AI-App has no depends_on for that order: it runs without Semaphore
+    # too, and would not start when Semaphore cannot. The grace period covers
+    # the wait of at most 105 seconds the script allows.
+    command: ["sh", "/usr/local/bin/semaphore-server.sh", "/usr/local/bin/server-wrapper"]
+    stop_grace_period: 2m
     restart: on-failure:5
     # The group of the AI-App image: it opens the stage folder, which holds env
     # values and API keys, to its own group only.
@@ -367,6 +376,7 @@ services:
       SEMAPHORE_ADMIN_EMAIL: "admin@localhost"
     volumes:
       - ./deploy/ansible:/ansible:ro
+      - ./conf/semaphore-server.sh:/usr/local/bin/semaphore-server.sh:ro
       # Deployment files shared by the AI-App service and Semaphore.
       - ./container-volume/stage:/var/lib/aiapp/stage:ro
       # The generated config.json holds the key that encrypts stored keys, so
@@ -383,8 +393,23 @@ services:
   # encrypted, in container-volume/vault-keys: back that folder up together
   # with container-volume/openbao-data, since one is of no use without the
   # other. AI-App runs without OpenBao too.
+  #
+  # On a host that cannot pull this image, "docker compose up" fails as a
+  # whole. To leave OpenBao out, set both of these in .env:
+  #
+  #   AIAPP_OPENBAO_PROFILE=off
+  #   AIAPP_VAULT_ADDR=
+  #
+  # and remove one that already runs: docker compose rm -sf openbao
+  #
+  # The first one puts the service in a profile nothing turns on, so its image
+  # is neither pulled nor run. Unset, the service is in the empty profile,
+  # which compose turns on when no profile is asked for, and in "deploy", for
+  # those who still pass that one. With another COMPOSE_PROFILES or --profile,
+  # set AIAPP_OPENBAO_PROFILE to the same name to keep OpenBao.
   openbao:
     image: openbao/openbao:2.5.1
+    profiles: ["${AIAPP_OPENBAO_PROFILE-}", "${AIAPP_OPENBAO_PROFILE:-deploy}"]
     container_name: aiapp-openbao
     restart: unless-stopped
     depends_on:

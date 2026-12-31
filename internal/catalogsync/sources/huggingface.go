@@ -10,6 +10,7 @@ import (
 
 	"github.com/ish-hcc/ai-agent-proto/internal/catalogsync"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
+	"github.com/ish-hcc/ai-agent-proto/internal/modelcat"
 )
 
 // hfPipelineTags are the pipeline tags listed, in this order.
@@ -75,10 +76,12 @@ type hfFiles struct {
 // Fetch implements catalogsync.Source. It lists up to opt.Limit repositories
 // per pipeline tag; a repository listed under two tags is one model. The
 // download size of a repository with safetensors is the sum of its
-// *.safetensors files, read from its file list; it is left unknown when the
-// file list cannot be read.
+// *.safetensors files, read from its file list; the repository is reported as
+// unsized when the file list cannot be read. No tag is without repositories, so an empty
+// listing of one makes the fetch incomplete.
 func (s *HuggingFace) Fetch(ctx context.Context, opt catalogsync.Options) ([]model.Model, error) {
 	var out []model.Model
+	var empty []string
 	index := map[string]int{}
 	for _, tag := range hfPipelineTags {
 		q := url.Values{}
@@ -92,6 +95,9 @@ func (s *HuggingFace) Fetch(ctx context.Context, opt catalogsync.Options) ([]mod
 		var list []hfModel
 		if err := getJSON(ctx, opt, s.BaseURL+"/api/models?"+q.Encode(), "", &list); err != nil {
 			return nil, err
+		}
+		if len(list) == 0 {
+			empty = append(empty, tag)
 		}
 		for _, hm := range list {
 			m, ok := hfToModel(hm, pipelineTasks[tag])
@@ -119,26 +125,45 @@ func (s *HuggingFace) Fetch(ctx context.Context, opt catalogsync.Options) ([]mod
 			sized = append(sized, i)
 		}
 	}
+	var unsized unread
 	forEach(ctx, len(sized), hfWorkers, func(k int) {
-		a := &out[sized[k]].Artifacts[0]
-		a.SizeGiB = s.safetensorsGiB(ctx, opt, a.Ref)
+		m := &out[sized[k]]
+		size, err := s.safetensorsGiB(ctx, opt, m.Artifacts[0].Ref)
+		if err != nil {
+			unsized.add(m.ID, err)
+		}
+		m.Artifacts[0].SizeGiB = size
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return keepValid(out), nil
+	out = keepValid(out)
+	var problems []string
+	if len(empty) > 0 {
+		problems = append(problems, "the listing of "+strings.Join(empty, ", ")+" was empty")
+	}
+	if len(unsized.ids) > 0 {
+		problems = append(problems, unsized.reason("the file sizes", "repositories", len(sized)))
+	}
+	if len(problems) > 0 {
+		return out, &catalogsync.Incomplete{
+			Gaps:   modelcat.Gaps{Truncated: len(empty) > 0, Unsized: unsized.ids},
+			Reason: strings.Join(problems, "; "),
+		}
+	}
+	return out, nil
 }
 
 // safetensorsGiB returns the summed size of the *.safetensors files of
-// repository ref in GiB, or zero when the file list cannot be read.
-func (s *HuggingFace) safetensorsGiB(ctx context.Context, opt catalogsync.Options, ref string) float64 {
+// repository ref in GiB.
+func (s *HuggingFace) safetensorsGiB(ctx context.Context, opt catalogsync.Options, ref string) (float64, error) {
 	var files hfFiles
 	parts := strings.Split(ref, "/")
 	for i := range parts {
 		parts[i] = url.PathEscape(parts[i])
 	}
 	if err := getJSON(ctx, opt, s.BaseURL+"/api/models/"+strings.Join(parts, "/")+"?blobs=true", "", &files); err != nil {
-		return 0
+		return 0, err
 	}
 	var total int64
 	for _, f := range files.Siblings {
@@ -146,7 +171,7 @@ func (s *HuggingFace) safetensorsGiB(ctx context.Context, opt catalogsync.Option
 			total += f.Size
 		}
 	}
-	return gib(total)
+	return gib(total), nil
 }
 
 func hfToModel(hm hfModel, task string) (model.Model, bool) {

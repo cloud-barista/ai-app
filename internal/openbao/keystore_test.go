@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,7 +18,7 @@ func TestKeyStoreKeepsTheKeysEncryptedAcrossOpens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openKeyStore: %v", err)
 	}
-	if _, _, err := store.Load(); !errors.Is(err, ErrNoKeys) {
+	if _, err := store.Load(); !errors.Is(err, ErrNoKeys) {
 		t.Fatalf("Load of a new store = %v, want ErrNoKeys", err)
 	}
 	if err := store.Check(); err != nil {
@@ -56,20 +57,69 @@ func TestKeyStoreKeepsTheKeysEncryptedAcrossOpens(t *testing.T) {
 		t.Fatalf("openKeyStore again: %v", err)
 	}
 	defer store.Close()
-	gotKey, gotToken, err := store.Load()
+	pairs, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if gotKey != unsealKey || gotToken != rootToken {
+	if len(pairs) != 1 || pairs[0].UnsealKey != unsealKey || pairs[0].RootToken != rootToken {
 		t.Error("Load did not give back what Save was given")
 	}
+}
 
-	// A second Save replaces the first.
-	if err := store.Save("other", "other-token"); err != nil {
-		t.Fatalf("Save again: %v", err)
+// loaded lists the pairs of store in the order Load gives them.
+func loaded(t *testing.T, store *KeyStore) string {
+	t.Helper()
+	pairs, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
 	}
-	if gotKey, _, _ = store.Load(); gotKey != "other" {
-		t.Error("a second Save did not replace the first")
+	var out []string
+	for _, p := range pairs {
+		out = append(out, p.UnsealKey+"/"+p.RootToken)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestKeyStoreKeepsEarlierPairsAndPromotesOne(t *testing.T) {
+	store, err := openKeyStore(t.TempDir(), testKeyBits)
+	if err != nil {
+		t.Fatalf("openKeyStore: %v", err)
+	}
+	defer store.Close()
+	for _, name := range []string{"a", "b", "c"} {
+		if err := store.Save("key-"+name, "root-"+name); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+	}
+	if got, want := loaded(t, store), "key-c/root-c key-b/root-b key-a/root-a"; got != want {
+		t.Fatalf("Load = %s, want %s", got, want)
+	}
+
+	pairs, _ := store.Load()
+	if err := store.Promote(pairs[2].ID); err != nil {
+		t.Fatalf("Promote: %v", err)
+	}
+	if got, want := loaded(t, store), "key-a/root-a key-c/root-c key-b/root-b"; got != want {
+		t.Errorf("Load after Promote = %s, want %s", got, want)
+	}
+	pairs, _ = store.Load()
+	if err := store.Promote(pairs[0].ID); err != nil {
+		t.Errorf("Promote of the current pair: %v", err)
+	}
+	if err := store.Promote(999); err == nil {
+		t.Error("Promote of a pair that is not there = nil")
+	}
+	if got, want := loaded(t, store), "key-a/root-a key-c/root-c key-b/root-b"; got != want {
+		t.Errorf("Load after promoting the current and an unknown pair = %s, want %s", got, want)
+	}
+
+	// What a version that knows one row reads is the current pair.
+	var row openBaoInit
+	if err := store.db.First(&row, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if key, err := store.decrypt(row.UnsealKeyEnc); err != nil || key != "key-a" {
+		t.Errorf("row 1 = %q, %v; want the current pair", key, err)
 	}
 }
 
@@ -93,8 +143,16 @@ func TestKeyStoreWithALostPrivateKeyCannotReadWhatItHeld(t *testing.T) {
 		t.Fatalf("openKeyStore without the private key: %v", err)
 	}
 	defer store.Close()
-	if _, _, err := store.Load(); err == nil || errors.Is(err, ErrNoKeys) {
+	if _, err := store.Load(); err == nil || errors.Is(err, ErrNoKeys) {
 		t.Errorf("Load = %v, want a decryption error", err)
+	}
+
+	// A pair saved now is read although the one before it is not.
+	if err := store.Save("new", "new-root"); err != nil {
+		t.Fatalf("Save over an unreadable pair: %v", err)
+	}
+	if got := loaded(t, store); got != "new/new-root" {
+		t.Errorf("Load = %s, want the new pair alone", got)
 	}
 }
 
@@ -121,8 +179,8 @@ func TestKeyStoreWritesAMissingPublicKeyAgainAndRefusesAnotherOne(t *testing.T) 
 	if err != nil {
 		t.Fatalf("openKeyStore without the public key: %v", err)
 	}
-	if key, _, err := store.Load(); err != nil || key != "unseal" {
-		t.Errorf("Load = %q, %v; want what was saved", key, err)
+	if got := loaded(t, store); got != "unseal/root" {
+		t.Errorf("Load = %s, want what was saved", got)
 	}
 	store.Close()
 	if rewritten, _ := os.ReadFile(public); !bytes.Equal(rewritten, original) {
@@ -171,26 +229,5 @@ func TestKeyStoreCheckFailsWhenTheFileCannotBeWritten(t *testing.T) {
 	defer store.Close()
 	if err := store.Check(); err == nil {
 		t.Error("Check passed on a SQLite file that cannot be written")
-	}
-}
-
-func TestKeyStoreClearRemovesTheKeys(t *testing.T) {
-	store, err := openKeyStore(t.TempDir(), testKeyBits)
-	if err != nil {
-		t.Fatalf("openKeyStore: %v", err)
-	}
-	defer store.Close()
-
-	if err := store.Clear(); err != nil {
-		t.Fatalf("Clear of nothing: %v", err)
-	}
-	if err := store.Save("unseal", "root"); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	if err := store.Clear(); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if _, _, err := store.Load(); !errors.Is(err, ErrNoKeys) {
-		t.Errorf("Load after Clear = %v, want ErrNoKeys", err)
 	}
 }

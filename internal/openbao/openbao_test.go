@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,6 +58,27 @@ func (f *fakeBao) wipe() {
 	f.initialized, f.sealed = false, true
 	f.mounts, f.secrets = map[string]string{}, map[string]map[string]any{}
 	f.mu.Unlock()
+}
+
+// fakeData is the data folder of a fakeBao.
+type fakeData struct {
+	unsealKey, rootToken string
+	mounts               map[string]string
+	secrets              map[string]map[string]any
+}
+
+func (f *fakeBao) data() fakeData {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fakeData{f.unsealKey, f.rootToken, f.mounts, f.secrets}
+}
+
+// putBack restarts it on the data of another time.
+func (f *fakeBao) putBack(d fakeData) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.initialized, f.sealed = true, true
+	f.unsealKey, f.rootToken, f.mounts, f.secrets = d.unsealKey, d.rootToken, d.mounts, d.secrets
 }
 
 func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -155,9 +180,10 @@ func (f *fakeBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // first saveFailures of them when that is set.
 type memKeys struct {
 	unsealKey, rootToken string
-	checkErr, saveErr    error
-	clearErr             error
-	saveFailures         int
+	// earlier are the pairs replaced since, latest first.
+	earlier           []KeyPair
+	checkErr, saveErr error
+	saveFailures      int
 }
 
 func (m *memKeys) Check() error { return m.checkErr }
@@ -172,23 +198,30 @@ func (m *memKeys) Save(unsealKey, rootToken string) error {
 		}
 		return errors.New("busy")
 	}
+	if m.unsealKey != "" {
+		id := uint(len(m.earlier) + 2)
+		m.earlier = append([]KeyPair{{ID: id, UnsealKey: m.unsealKey, RootToken: m.rootToken}}, m.earlier...)
+	}
 	m.unsealKey, m.rootToken = unsealKey, rootToken
 	return nil
 }
 
-func (m *memKeys) Clear() error {
-	if m.clearErr != nil {
-		return m.clearErr
+func (m *memKeys) Promote(id uint) error {
+	for i, p := range m.earlier {
+		if p.ID == id {
+			m.earlier[i].UnsealKey, m.earlier[i].RootToken = m.unsealKey, m.rootToken
+			m.unsealKey, m.rootToken = p.UnsealKey, p.RootToken
+			return nil
+		}
 	}
-	m.unsealKey, m.rootToken = "", ""
-	return nil
+	return errors.New("no such pair")
 }
 
-func (m *memKeys) Load() (string, string, error) {
+func (m *memKeys) Load() ([]KeyPair, error) {
 	if m.unsealKey == "" {
-		return "", "", ErrNoKeys
+		return nil, ErrNoKeys
 	}
-	return m.unsealKey, m.rootToken, nil
+	return append([]KeyPair{{ID: 1, UnsealKey: m.unsealKey, RootToken: m.rootToken}}, m.earlier...), nil
 }
 
 func newTestClient(t *testing.T, keys Keys) (*Client, *fakeBao) {
@@ -263,22 +296,6 @@ func TestClientInitializesUnsealsAndKeepsSecrets(t *testing.T) {
 	}
 }
 
-func TestClientReportsTheFailedSaveWhenTheOldKeyCannotBeRemovedEither(t *testing.T) {
-	ctx := context.Background()
-	keys := &memKeys{}
-	c, bao := newTestClient(t, keys)
-	if err := c.Prepare(ctx); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
-
-	bao.wipe()
-	saveErr := errors.New("disk full")
-	keys.saveErr, keys.clearErr = saveErr, errors.New("read-only")
-	if err := c.Prepare(ctx); !errors.Is(err, saveErr) {
-		t.Errorf("Prepare = %v, want the failure to save the new key", err)
-	}
-}
-
 func TestClientSendsNoKeyToAnOpenBaoThatNeedsMoreThanOne(t *testing.T) {
 	ctx := context.Background()
 	keys := &memKeys{}
@@ -319,7 +336,7 @@ func TestClientKeepsTheStoredKeyWhenASecondInitializationFails(t *testing.T) {
 	}
 }
 
-func TestClientKeepsNoOldKeyWhenTheKeyOfASecondInitializationIsNotSaved(t *testing.T) {
+func TestClientKeepsTheOldKeyWhenTheKeyOfASecondInitializationIsNotSaved(t *testing.T) {
 	ctx := context.Background()
 	keys := &memKeys{}
 	c, bao := newTestClient(t, keys)
@@ -327,20 +344,64 @@ func TestClientKeepsNoOldKeyWhenTheKeyOfASecondInitializationIsNotSaved(t *testi
 		t.Fatalf("Prepare: %v", err)
 	}
 
+	first := bao.data()
 	bao.wipe()
-	keys.saveErr = errors.New("disk full")
-	if err := c.Prepare(ctx); err == nil {
-		t.Fatal("Prepare = nil, want the failure to save the new key")
+	saveErr := errors.New("disk full")
+	keys.saveErr = saveErr
+	if err := c.Prepare(ctx); !errors.Is(err, saveErr) {
+		t.Fatalf("Prepare = %v, want the failure to save the new key", err)
 	}
-	if keys.unsealKey != "" {
-		t.Error("the key of the lost OpenBao is still stored")
-	}
-	unseals := bao.unseals
 	if err := c.Prepare(ctx); !errors.Is(err, ErrForeign) {
-		t.Errorf("Prepare afterwards = %v, want ErrForeign", err)
+		t.Errorf("Prepare afterwards = %v, want ErrForeign: no stored key opens it", err)
 	}
-	if bao.unseals != unseals {
-		t.Error("the key of the lost OpenBao was sent to the new one")
+
+	// The key of the first data is still there for it.
+	bao.putBack(first)
+	if err := c.Prepare(ctx); err != nil {
+		t.Errorf("Prepare with the first data back = %v, want ready", err)
+	}
+}
+
+func TestClientOpensTheDataOfAnEarlierInitializationPutBack(t *testing.T) {
+	ctx := context.Background()
+	store, err := openKeyStore(t.TempDir(), testKeyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, bao := newTestClient(t, store)
+	if _, err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "first"}); err != nil {
+		t.Fatalf("WriteKV: %v", err)
+	}
+	first := bao.data()
+
+	bao.wipe()
+	if _, err := c.WriteKV(ctx, DockerHubPath, map[string]string{"username": "second"}); err != nil {
+		t.Fatalf("WriteKV after the data was lost: %v", err)
+	}
+	second := bao.data()
+
+	for _, step := range []struct {
+		data fakeData
+		want string
+	}{{first, "first"}, {second, "second"}, {first, "first"}} {
+		bao.putBack(step.data)
+		secret, err := c.ReadKV(ctx, DockerHubPath)
+		if err != nil || secret.Values["username"] != step.want {
+			t.Fatalf("ReadKV with the %s data back = %q, %v", step.want, secret.Values["username"], err)
+		}
+		// The pair that opened it is the current one from now on.
+		posts := bao.unsealPosts
+		bao.restart()
+		if err := New(c.addr, store).Prepare(ctx); err != nil {
+			t.Fatalf("Prepare of a new client: %v", err)
+		}
+		if got := bao.unsealPosts - posts; got != 1 {
+			t.Errorf("a restart after the %s data was back took %d unseal requests, want 1", step.want, got)
+		}
+	}
+	if bao.inits != 2 {
+		t.Errorf("inits = %d, want 2", bao.inits)
 	}
 }
 
@@ -437,20 +498,20 @@ func TestClientSavesTheKeyOfAnInitializationItsCallerLeft(t *testing.T) {
 	// answer with the unseal key is read.
 	ctx, cancel := context.WithCancel(context.Background())
 	bao.onInit = cancel
-	if err := c.Prepare(ctx); err == nil {
-		t.Fatal("Prepare = nil, want it to end with its context")
+	if err := c.Prepare(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Prepare = %v, want it to end with its context", err)
+	}
+	// The next caller finds an OpenBao it can open: it waits for what the
+	// first one started.
+	if err := c.Prepare(context.Background()); err != nil {
+		t.Fatalf("Prepare after the caller left = %v, want ready", err)
 	}
 	if bao.inits != 1 || keys.unsealKey != bao.unsealKey || keys.rootToken != bao.rootToken {
 		t.Fatalf("inits %d, key saved %v; want the key of the one initialization saved although the caller left",
 			bao.inits, keys.unsealKey == bao.unsealKey)
 	}
-
-	// The next caller finds an OpenBao it can open.
-	if err := c.Prepare(context.Background()); err != nil {
-		t.Fatalf("Prepare after the caller left = %v, want ready", err)
-	}
-	if bao.inits != 1 || bao.sealed {
-		t.Errorf("inits %d, sealed %v; want the same OpenBao, unsealed", bao.inits, bao.sealed)
+	if bao.sealed {
+		t.Error("OpenBao was left sealed")
 	}
 }
 
@@ -502,5 +563,114 @@ func TestClientRefusesAMountThatIsNotKVv2(t *testing.T) {
 	bao.mounts["secret"] = "1"
 	if err := c.Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), "not a KV v2") {
 		t.Errorf("Prepare = %v, want it to refuse a KV v1 mount at secret/", err)
+	}
+}
+
+// TestCallersDoNotQueueBehindAnOpenBaoThatHangs has an OpenBao that takes
+// connections and never answers: callers share the wait for it, one with a
+// deadline leaves at its deadline, and Close does not wait for it.
+func TestCallersDoNotQueueBehindAnOpenBaoThatHangs(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	c := New("http://"+l.Addr().String(), &memKeys{})
+	const timeout = time.Second
+	c.http.Timeout = timeout
+
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			if _, err := c.ReadKV(context.Background(), DockerHubPath); !errors.Is(err, ErrUnavailable) {
+				t.Errorf("ReadKV = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout/10)
+		defer cancel()
+		if _, err := c.ReadKV(ctx, DockerHubPath); err == nil {
+			t.Error("ReadKV with a deadline = nil error")
+		}
+		if took := time.Since(start); took > timeout/2 {
+			t.Errorf("a caller with a deadline of %s returned after %s", timeout/10, took)
+		}
+	})
+	wg.Wait()
+	if took := time.Since(start); took > 2*timeout {
+		t.Errorf("6 callers at once took %s, want about the %s of one", took, timeout)
+	}
+
+	go func() { _, _ = c.ReadKV(context.Background(), DockerHubPath) }()
+	time.Sleep(timeout / 10)
+	start = time.Now()
+	if !c.Close(5*time.Second) || time.Since(start) > timeout/2 {
+		t.Errorf("Close with nothing being initialized took %s", time.Since(start))
+	}
+}
+
+// TestAKVCallDoesNotHoldUpAnother answers one read late: another read and
+// Close go on meanwhile.
+func TestAKVCallDoesNotHoldUpAnother(t *testing.T) {
+	bao := newFakeBao()
+	reached, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/slow") {
+			close(reached)
+			<-release
+		}
+		bao.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, &memKeys{})
+	if err := c.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	slow := make(chan error, 1)
+	go func() {
+		_, err := c.ReadKV(context.Background(), "slow")
+		slow <- err
+	}()
+	<-reached
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := c.ReadKV(ctx, DockerHubPath); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ReadKV beside a slow one = %v, want its answer", err)
+	}
+	if !c.Close(time.Second) {
+		t.Error("Close = false with nothing being initialized")
+	}
+	close(release)
+	if err := <-slow; !errors.Is(err, ErrNotFound) {
+		t.Errorf("the slow ReadKV = %v, want its answer although Close was called", err)
+	}
+}
+
+// TestClientSendsNothingToAProxy runs itself again with a proxy in its
+// environment, which net/http reads once per process.
+func TestClientSendsNothingToAProxy(t *testing.T) {
+	if addr := os.Getenv("OPENBAO_TEST_ADDR"); addr != "" {
+		// Both calls end at once: the name does not resolve.
+		c := New(addr, &memKeys{})
+		_, _ = c.ReadKV(context.Background(), DockerHubPath)
+		_, _, _ = c.initialize(context.Background())
+		return
+	}
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestClientSendsNothingToAProxy$")
+	cmd.Env = append(os.Environ(), "OPENBAO_TEST_ADDR=http://openbao.invalid:8200", "HTTP_PROXY="+proxy.URL, "http_proxy="+proxy.URL)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if n := proxied.Load(); n != 0 {
+		t.Errorf("the proxy was sent %d requests, want none", n)
 	}
 }

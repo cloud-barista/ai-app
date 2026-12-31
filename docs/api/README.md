@@ -21,7 +21,7 @@
 | 런타임과 모델은 따로 고르나 | 한 쌍으로 고릅니다. 아티팩트가 자신을 띄울 수 있는 런타임(`runtimes[]`)과 그 런타임에 필요한 인자(`runtimes[].args`)를 적어 두므로, 부르는 쪽은 `modelId` 와 `artifactId` 만 주면 됩니다 |
 | 배포는 어떻게 진행되나 | `POST /aiapp/deployments` 가 대상 노드를 확인하고 `202` 를 돌려줍니다. 그 뒤 노드마다 Semaphore 가 SSH 로 docker 를 깔고, 추론 서비스는 `docker compose up`, 응용은 `deploy.sh` 를 실행합니다 (2, 3절). Semaphore 는 Ansible playbook 을 웹 화면·API 로 돌려 주는 서버이고, 노드에서 무슨 일이 있었는지 화면으로 볼 수 있습니다 (3-1절) |
 | 언제 `running` 인가 | 추론 서비스는 헬스 경로가 응답하고, GPU 노드면 런타임이 실제로 GPU 위에 있어야 합니다. 응용은 포트가 HTTP 로 응답하고 컨테이너가 재시작 없이 돌아야 합니다 (7절) |
-| API 는 어디로 열려 있나 | 관리 API 는 AI-App(`:8090/aiapp`, Bearer 토큰), 모델 호출(vLLM `:8000/v1`, Ollama `:11434`)과 응용 화면은 노드가 직접 엽니다. AI-App 은 중계하지 않습니다. vLLM 은 배포마다 API 키를 요구하고 그 키는 `GET /aiapp/endpoints` 의 `apiKey` 입니다. Ollama 에는 인증이 없습니다 (1-1절) |
+| API 는 어디로 열려 있나 | 관리 API 는 AI-App(`:8090/aiapp`, Bearer 토큰), 모델 호출(vLLM `:8000/v1`, Ollama `:11434`, Docker Model Runner `:12434/engines/v1`)과 응용 화면은 노드가 직접 엽니다. AI-App 은 중계하지 않습니다. vLLM 은 배포마다 API 키를 요구하고 그 키는 `GET /aiapp/endpoints` 의 `apiKey` 입니다. Ollama 와 Docker Model Runner 에는 인증이 없습니다 (1-1절) |
 | 주소는 어디서 얻나 | `GET /aiapp/endpoints` 입니다. 서빙 포트는 배포가 성공하면 노드 보안 그룹에 자동으로 열립니다 (8절) |
 | 내리기는 | `DELETE /aiapp/deployments/{id}` 입니다. 노드에서 `docker compose down` 을 하고 named volume 은 남깁니다 (7절) |
 | 실제 VM 에서 돌려 봤나 | 2026-11-03 에 aws, azure GPU VM 3대에서 추론 3개와 응용 3개를 올리고, 고친 뒤 같은 노드로 다시 확인했습니다 ([live-test-2026-11-03.md](../test/live-test-2026-11-03.md)). 각 응용에서 모델을 실제로 부른 화면은 12절입니다 |
@@ -67,11 +67,14 @@ API 는 두 층입니다. **관리 API** 는 AI-App 서버 하나가 열고, 무
 | Swagger | `http://<AI-App 호스트>:8090/aiapp/api/index.html` | 없음 (화면에서 Authorize 로 토큰을 넣고 바로 불러 볼 수 있음) | 개발자 |
 | 추론 서비스 (vLLM) | `http://<노드>:8000/v1` (OpenAI 호환: `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`) | 모든 경로에 `Authorization: Bearer <apiKey>`, 없거나 틀리면 `401`(`/invocations`·`/pooling`·`/score`·`/rerank` 도). `apiKey` 는 `GET /aiapp/endpoints` 에서 받음. `/health` 와 `/metrics` 만 키 없이 열림 | 응용, 포털 |
 | 추론 서비스 (Ollama) | `http://<노드>:11434` (Ollama API `/api/*`), `http://<노드>:11434/v1` (OpenAI 호환) | 없음 (Ollama 에는 API 키 기능이 없음) | 응용, 포털 |
+| 추론 서비스 (Docker Model Runner) | `http://<노드>:12434/engines/v1` (OpenAI 호환) | 없음. 같은 포트의 관리 API 도 열려 있어, 닿는 누구나 모델을 받게 하거나(`POST /models/create`) 지울 수 있음(`DELETE /models/...`) | 응용, 포털 |
 | 응용 | `http://<노드>:<응용 포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체의 로그인 | 사람 (브라우저), 응용 API |
 
 - 노드 쪽 주소는 직접 조립하지 않고 `GET /aiapp/endpoints` 로 받습니다. 추론 서비스는 `url`·`healthUrl`, 응용은 `urls[]` 입니다.
 - 노드 쪽 포트는 배포가 성공하면 AI-App 이 노드의 보안 그룹에 엽니다(8절). **출처 제한 없이(`0.0.0.0/0`) 열립니다.**
-  vLLM 은 API 키로 막지만 Ollama 에는 인증이 없습니다. 시험 환경 기준이며 운영에서 Ollama 를 막을 방법은 열린 문제입니다.
+  vLLM 은 API 키로 막지만 Ollama 와 Docker Model Runner 에는 인증이 없습니다. Docker Model Runner 는 모델을 받고 지우는 관리 API 까지
+  같은 포트로 열립니다. 시험 환경 기준이며 운영에서 둘을 막을 방법은 열린 문제입니다. 막으려면 `AIAPP_DEPLOYMENT_OPEN_PORTS=false` 로 두고
+  보안 그룹을 필요한 주소에만 직접 엽니다.
 - vLLM 의 API 키는 배포 요청의 `inference.apiKey` 로 줄 수 있고, 빼면 AI-App 이 만듭니다(10절). 같은 노드에 vLLM 을 다시 배포할 때
   키를 빼면 그 노드의 앞 키를 그대로 씁니다. 그래서 키를 넣어 둔 응용은 다시 배포해도 고칠 것이 없습니다.
   키는 `GET /aiapp/endpoints` 의 `apiKey`, `GET /aiapp/deployments/{id}` 의 `nodes[].apiKey` 에 그대로(가리지 않고) 나옵니다.
@@ -414,7 +417,7 @@ curl -sS -H "$AUTH" "$AIAPP_URL/deployments/$id/progress"
 
 노드의 playbook 이 성공하면 AI-App 이 그 배포가 쓰는 포트를 CB-Tumblebug 보안 그룹에 엽니다.
 
-- **어느 포트:** 추론 서비스는 런타임 포트(vLLM `8000`, Ollama `11434`), 응용은 업로드 때 준 `ports`(배포 요청의 `app.ports` 가 있으면 그것).
+- **어느 포트:** 추론 서비스는 런타임 포트(vLLM `8000`, Ollama `11434`, Docker Model Runner `12434`), 응용은 업로드 때 준 `ports`(배포 요청의 `app.ports` 가 있으면 그것).
   기록의 `nodes[].ports` 에 남습니다.
 - **어디에:** 노드 정보의 `securityGroupIds` 에 있는 보안 그룹 전부. 규칙은 **TCP 인바운드, 출처 `0.0.0.0/0`** 입니다(시험 환경 기준이라
   출처 제한은 열린 문제입니다).
@@ -522,25 +525,32 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 | `kaggle` | 꺼짐 | Kaggle 모델 | 한 줄 설명(`subtitle`), 프레임워크별 변형 | 없음 |
 
 - 런타임이 없는 아티팩트는 목록에는 나오지만(`deployable: false`), 배포하면 `422` 입니다. 지금 런타임(vLLM, Ollama, Docker Model Runner)이 그 형식을 읽지 못합니다.
-- Hugging Face 크기는 모델마다 파일 목록을 한 번 더 읽어 구합니다. 그 요청이 실패하면 크기는 비워 둡니다.
+- Hugging Face 크기는 모델마다 파일 목록을 한 번 더 읽어 구합니다. 그 요청이 실패하면 전에 읽은 크기를 그대로 두고, 없으면
+  비워 둡니다. 실패한 수는 `sources[].incomplete` 에 남습니다.
 - **설정에서 뺀 출처의 모델은 수집이 끝날 때 지웁니다.** 지운 수는 `GET /aiapp/catalog/sync` 의 `removed` 에 출처별로 남습니다.
   `seed`, `manual` 모델은 지우지 않고, 설정에 있는 출처는 그 회차에 닿지 않거나 실패해도 모델을 그대로 둡니다.
 - **사람이 등록한 모델(`manual`)과 기본 모델(`seed`)은 수집이 건드리지 않습니다.** 수집한 모델을 `POST /aiapp/models` 로 고치면 그 모델은 `manual` 이 됩니다.
 - 출처에서 사라진 모델은 지우지 않고 `stale: true` 로 둡니다. `syncedAt` 은 출처에서 마지막으로 본 시각입니다.
+- **출처를 일부만 읽은 회차에는 못 읽은 모델을 `stale` 로 만들지 않고 그대로 둡니다.** 이유와 건수는 `GET /aiapp/catalog/sync` 의
+  `sources[].incomplete` 에, 그대로 둔 모델 수는 `counts.kept` 에 남습니다. 태그 조회가 `429` 나 `5xx` 로 실패했을 때, 등록된 Docker Hub
+  계정을 읽지 못했거나 로그인이 실패했을 때가 해당합니다. 출처가 모델을 하나도 주지 않으면 실패로 보고 `sources[].error` 에 남깁니다.
 - 런타임 인자(`runtimes[].args`)는 수집이 채우지 않습니다. 모델마다 띄워 봐야 아는 값이기 때문입니다.
 - **`runtimes[].verifiedAt`** 은 그 아티팩트를 그 런타임으로 배포해 노드가 `running` 이 된 마지막 시각입니다. 실제로 떠 본 적이 있는 모델만 보려면
   `GET /aiapp/models?verified=true` 입니다. dry-run 과 응용 배포는 남기지 않습니다.
 - 매번 출처마다 그 서버가 응답하는지 먼저 봅니다(5초). 응답하지 않는 출처는 건너뛰고 그 출처의 모델은 그대로 둡니다. 이유는
   `GET /aiapp/catalog/sync` 의 `sources[].unreachable` 에 남습니다(예: 인증서 오류, 시간 초과). 설정한 출처가 모두 닿지 않으면 5분, 15분, 1시간
   뒤에 먼저 다시 시도하고, 한 곳이라도 닿으면 원래 주기로 돌아갑니다.
+- 출처에 보낸 요청 하나는 2분, 출처 하나는 30분이 지나면 그만두고 다음 출처로 넘어갑니다. 30분을 넘긴 출처는 `sources[].error` 에 남습니다.
 - 출처마다 받는 수의 상한은 `AIAPP_CATALOG_SYNC_LIMIT`(기본 100)입니다. 양을 줄이는 값이지 거르는 기준이 아닙니다. 끄려면
   `AIAPP_CATALOG_SYNC_ENABLED=false` 입니다.
 - `docker-model-runner` 는 Docker Hub 를 읽는데, Docker Hub 는 로그인하지 않은 요청에 저장소를 앞 100개까지만 보여 줍니다.
   `PUT /aiapp/credentials/dockerhub` 로 Docker Hub 계정을 등록해 두면 수집이 로그인해서 `AIAPP_CATALOG_SYNC_LIMIT` 과 상관없이 `ai`
-  네임스페이스의 저장소를 전부 읽습니다. 계정을 읽지 못하거나 Docker Hub 가 받지 않으면 이유를 로그에 남기고 로그인 없이 읽습니다.
+  네임스페이스의 저장소를 전부 읽습니다. 계정을 읽지 못하거나 Docker Hub 가 받지 않으면 로그인 없이 읽고, 이유를 로그와
+  `sources[].incomplete` 에 남깁니다. 그 회차에는 못 읽은 모델이 `stale` 이 되지 않습니다. 등록된 계정이 없을 때는 앞 100개를 출처의 전부로 봅니다.
 - 계정은 AI-App 의 OpenBao(`AIAPP_VAULT_ADDR`)에 둡니다. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풀므로 따로 실행할 것이
   없습니다. 봉인은 AI-App 이 시작할 때 풀고, OpenBao 만 재시작된 경우에는 그 뒤 처음으로 계정을 읽거나 쓸 때(계정 API 호출이나 다음
-  수집) 풉니다. 그 사이에는 봉인된 채로 있습니다. OpenBao 가 설정돼 있지 않거나 응답하지 않거나, 키 폴더(`AIAPP_VAULT_KEY_DIR`)를 열지 못했으면 계정 API 는 `503` 입니다.
+  수집) 풉니다. 그 사이에는 봉인된 채로 있습니다. OpenBao 가 데이터 없이 뜨면 새로 초기화하므로 계정을 다시 등록해야 합니다. 이전 키는
+  남겨 두므로 원래 데이터를 되돌리면 그 데이터가 다시 열립니다. OpenBao 가 설정돼 있지 않거나 응답하지 않거나, 키 폴더(`AIAPP_VAULT_KEY_DIR`)를 열지 못했으면 계정 API 는 `503` 입니다.
 - 계정 API 도 다른 관리 API 처럼 `AIAPP_AUTH_TOKEN` 으로 막습니다. 이 값이 비어 있으면 인증이 꺼져, 포트에 닿는 누구나 계정을 바꾸거나
   지울 수 있습니다(토큰을 읽어 갈 수는 없습니다). 개발용 호스트가 아니면 설정합니다. 요청 본문에 토큰이 들어가므로 같은 호스트에서
   부르거나 TLS 뒤에서 부릅니다. 예:
@@ -556,9 +566,9 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 {"enabled": true, "running": false, "offline": false, "interval": "24h0m0s", "nextRunAt": "...",
  "sources": [
   {"name": "huggingface", "reachable": true, "fetched": 300,
-   "counts": {"added": 300, "updated": 0, "staled": 0, "skipped": 0, "invalid": 0}},
+   "counts": {"added": 300, "updated": 0, "staled": 0, "kept": 0, "skipped": 0, "invalid": 0}},
   {"name": "ollama", "reachable": false, "skipped": "unreachable",
-   "unreachable": "Head \"https://ollama.com\": context deadline exceeded", "fetched": 0, "counts": {"added": 0, "updated": 0, "staled": 0, "skipped": 0, "invalid": 0}}
+   "unreachable": "Head \"https://ollama.com\": context deadline exceeded", "fetched": 0, "counts": {"added": 0, "updated": 0, "staled": 0, "kept": 0, "skipped": 0, "invalid": 0}}
  ],
  "removed": {"kaggle": 100}}
 ```
@@ -690,7 +700,7 @@ dry-run 에서는 SSH 인증을 시도하지 않습니다. 같은 배포를 내�
 | 무엇 | 어디에 정해져 있나 | 어떻게 늘리나 | 조회 |
 |---|---|---|---|
 | 런타임 (`vllm`, `ollama`, `docker-model-runner`) | AI-App 코드에 들어 있음 (이미지 태그 고정) | 코드 변경 | `GET /aiapp/runtimes` |
-| 모델 · 아티팩트 | 모델 카탈로그. 기본 3개(시드)가 코드에 있고, 공개 모델 출처(기본 Hugging Face, Ollama)에서 자동으로 수집한 것과 사람이 등록한 것이 카탈로그 파일에 저장 (9-2) | 자동 수집, `POST /aiapp/models` | `GET /aiapp/models` |
+| 모델 · 아티팩트 | 모델 카탈로그. 기본 3개(시드)가 코드에 있고, 공개 모델 출처(기본 Hugging Face, Ollama, Docker Model Runner)에서 자동으로 수집한 것과 사람이 등록한 것이 카탈로그 파일에 저장 (9-2) | 자동 수집, `POST /aiapp/models` | `GET /aiapp/models` |
 | 응용 (Dify, Open WebUI, Langflow, 그 밖의 것) | **응용 카탈로그(응용 저장소).** 처음에는 비어 있고, 업로드한 파일 묶음과 스크립트가 버전마다 AI-App 의 저장 폴더(`AIAPP_APP_STORE_DIR`)에 남음 | `POST /aiapp/apps` (multipart: `name`, `script`, `files`, `ports`) | `GET /aiapp/apps` |
 
 `examples/apps/` 는 이 repo 에 들어 있는 업로드용 예시 묶음일 뿐이고, AI-App 이 저절로 읽지 않습니다. 쓰려면 누군가 한 번 업로드합니다

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -142,13 +143,52 @@ func getBodyAs(ctx context.Context, opt catalogsync.Options, url, accept, bearer
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, &statusError{method: http.MethodGet, url: url, status: resp.Status, code: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
 	return body, nil
+}
+
+// statusError is an answer other than 200.
+type statusError struct {
+	method, url, status string
+	code                int
+}
+
+func (e *statusError) Error() string { return e.method + " " + e.url + ": " + e.status }
+
+// answered reports whether err is an answer of status code.
+func answered(err error, code int) bool {
+	var status *statusError
+	return errors.As(err, &status) && status.code == code
+}
+
+// unread gathers the models a fetch could not read in full.
+type unread struct {
+	mu    sync.Mutex
+	ids   []string
+	first error
+}
+
+// add records that the model of catalog ID id was not read because of err.
+func (u *unread) add(id string, err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.first == nil {
+		u.first = err
+	}
+	if !slices.Contains(u.ids, id) {
+		u.ids = append(u.ids, id)
+	}
+}
+
+// reason says how many of listed were not read, and why the first was not.
+// what names what was asked for, such as "the tags" of "repositories".
+func (u *unread) reason(what, of string, listed int) string {
+	return fmt.Sprintf("%s of %d of %d %s could not be read: %v", what, len(u.ids), listed, of, u.first)
 }
 
 // forEach calls fn for 0..n-1 with at most workers calls at once and stops

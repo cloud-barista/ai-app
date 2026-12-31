@@ -81,7 +81,7 @@ func newApprovalFixture(t *testing.T) *approvalFixture {
 
 func (f *approvalFixture) sync(ref string) {
 	f.t.Helper()
-	if _, err := f.models.ApplySync(context.Background(), model.OriginHuggingFace, []model.Model{syncedModel(ref)}, time.Now()); err != nil {
+	if _, err := f.models.ApplySync(context.Background(), model.OriginHuggingFace, []model.Model{syncedModel(ref)}, modelcat.Gaps{}, time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
 }

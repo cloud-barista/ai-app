@@ -102,6 +102,7 @@ func Open(path string) (*Store, bool, error) {
 		if m.Origin == "" && isSeedID(m.ID) {
 			m.Origin = model.OriginSeed
 		}
+		dropUnusedArgs(path, &m)
 		if err := m.Validate(); err != nil {
 			return nil, false, fmt.Errorf("model catalog %q holds an invalid model %q: %w", path, m.ID, err)
 		}
@@ -109,6 +110,24 @@ func Open(path string) (*Store, bool, error) {
 	}
 	log.Info().Str("file", path).Int("count", len(s.models)).Msg("Loaded AI model catalog")
 	return s, true, nil
+}
+
+// dropUnusedArgs removes the args of every runtime that takes none, as a file
+// written while they could still be registered holds. No deployment ever used
+// them, and refusing the model would keep the service from starting.
+func dropUnusedArgs(path string, m *model.Model) {
+	for i := range m.Artifacts {
+		for j := range m.Artifacts[i].Runtimes {
+			compat := &m.Artifacts[i].Runtimes[j]
+			if len(compat.Args) == 0 || model.RuntimeTakesArgs(compat.RuntimeID) {
+				continue
+			}
+			log.Warn().Str("file", path).Str("modelId", m.ID).Str("artifactId", m.Artifacts[i].ID).
+				Str("runtimeId", compat.RuntimeID).Strs("args", compat.Args).
+				Msg("Dropped runtime arguments from the model catalog: the runtime takes none")
+			compat.Args = nil
+		}
+	}
 }
 
 // refuseEngines fails when the store file is in the format written before
@@ -270,9 +289,27 @@ type SyncCounts struct {
 	// Skipped is how many fetched models were left alone because the catalog
 	// holds an entry of the same ID from another origin.
 	Skipped int `json:"skipped" example:"1"`
+	// Kept is how many entries of the origin were left as they were, neither
+	// updated nor marked stale, because the run could not read them.
+	Kept int `json:"kept" example:"0"`
 	// Invalid is how many fetched models were dropped because they do not
 	// validate or repeat an ID earlier in the same fetch.
 	Invalid int `json:"invalid" example:"0"`
+}
+
+// Gaps says what a fetch could not read of its source, so that ApplySync does
+// not take it for gone from there.
+type Gaps struct {
+	// Truncated is set when the source lists more than the fetch got to see:
+	// no entry is marked stale then.
+	Truncated bool
+	// Unread holds the ID of every model the source lists and whose record
+	// could not be read in full. The entry of such a model is left as it was;
+	// one that was read in part is added only when it has no entry yet.
+	Unread []string
+	// Unsized holds the ID of every fetched model whose download size could
+	// not be read. The size its entry records for an artifact is kept.
+	Unsized []string
 }
 
 // syncOrigin reports whether origin is one the catalog sync collects from.
@@ -289,10 +326,11 @@ func syncOrigin(origin string) bool {
 // artifact ID and runtime ID. One whose entry has another origin (seed,
 // manual or another source) is skipped: the sync never changes what it did
 // not put there. Added and replaced entries get origin, syncedAt at and stale
-// false; a verifiedAt the fetch carries is dropped. Every entry of the origin the fetch did not return is marked stale
-// and otherwise kept as it was. A fetched model that does not validate is
-// dropped and counted; it does not fail the rest.
-func (s *Store) ApplySync(ctx context.Context, origin string, models []model.Model, at time.Time) (SyncCounts, error) {
+// false; a verifiedAt the fetch carries is dropped. Every entry of the origin
+// the fetch did not return is marked stale and otherwise kept as it was, save
+// for those gaps says were not read, which are left alone. A fetched model
+// that does not validate is dropped and counted; it does not fail the rest.
+func (s *Store) ApplySync(ctx context.Context, origin string, models []model.Model, gaps Gaps, at time.Time) (SyncCounts, error) {
 	var counts SyncCounts
 	if !syncOrigin(origin) {
 		return counts, fmt.Errorf("%q is not an origin the catalog sync collects from", origin)
@@ -305,6 +343,10 @@ func (s *Store) ApplySync(ctx context.Context, origin string, models []model.Mod
 	next := make(map[string]model.Model, len(s.models)+len(models))
 	for id, m := range s.models {
 		next[id] = m
+	}
+	unread := make(map[string]bool, len(gaps.Unread))
+	for _, id := range gaps.Unread {
+		unread[id] = true
 	}
 	seen := make(map[string]bool, len(models))
 	for i := range models {
@@ -333,14 +375,24 @@ func (s *Store) ApplySync(ctx context.Context, origin string, models []model.Mod
 		case previous.Origin != origin:
 			counts.Skipped++
 			continue
+		case unread[m.ID]:
+			counts.Kept++
+			continue
 		default:
 			keepVerified(&m, &previous)
+			if slices.Contains(gaps.Unsized, m.ID) {
+				keepSizes(&m, &previous)
+			}
 			counts.Updated++
 		}
 		next[m.ID] = m
 	}
 	for id, m := range next {
 		if m.Origin != origin || seen[id] {
+			continue
+		}
+		if gaps.Truncated || unread[id] {
+			counts.Kept++
 			continue
 		}
 		m.Stale = true
@@ -356,7 +408,7 @@ func (s *Store) ApplySync(ctx context.Context, origin string, models []model.Mod
 	}
 
 	log.Info().Str("origin", origin).Int("added", counts.Added).Int("updated", counts.Updated).
-		Int("staled", counts.Staled).Int("skipped", counts.Skipped).Int("invalid", counts.Invalid).
+		Int("staled", counts.Staled).Int("kept", counts.Kept).Int("skipped", counts.Skipped).Int("invalid", counts.Invalid).
 		Msg("Applied catalog sync")
 	return counts, nil
 }
@@ -421,6 +473,17 @@ func keepVerified(m, previous *model.Model) {
 					break
 				}
 			}
+		}
+	}
+}
+
+// keepSizes copies onto m the size previous records for the same artifact of
+// the same ref, where m has none.
+func keepSizes(m, previous *model.Model) {
+	for i := range m.Artifacts {
+		a := &m.Artifacts[i]
+		if old, ok := previous.Artifact(a.ID); ok && a.SizeGiB == 0 && old.Ref == a.Ref {
+			a.SizeGiB = old.SizeGiB
 		}
 	}
 }

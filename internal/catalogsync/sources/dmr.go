@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -11,12 +12,12 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync/atomic"
 
 	"github.com/rs/zerolog/log"
 
 	"github.com/ish-hcc/ai-agent-proto/internal/catalogsync"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
+	"github.com/ish-hcc/ai-agent-proto/internal/modelcat"
 )
 
 // dmrNamespace is the Docker Hub namespace Docker Model Runner models are
@@ -34,8 +35,13 @@ const (
 // Q4_K_M, q8_0, IQ4_XS, F16, BF16 or MXFP4.
 var ggufQuant = regexp.MustCompile(`(?i)^(i?q[0-9][a-z0-9_]*|f16|f32|bf16|mxfp4)$`)
 
+// ErrNoDockerHubAccount is what DockerHubCredentials returns when it could
+// look and there is no account.
+var ErrNoDockerHubAccount = errors.New("no Docker Hub account is registered")
+
 // DockerHubCredentials returns a Docker Hub account name and a personal
-// access token of it. An error means they could not be read.
+// access token of it, or ErrNoDockerHubAccount. Any other error means they
+// could not be read.
 type DockerHubCredentials func(ctx context.Context) (username, token string, err error)
 
 // DockerModelRunner lists the Docker Model Runner models in the ai namespace
@@ -73,30 +79,37 @@ type dmrTagPage struct {
 }
 
 // login returns the bearer token Docker Hub gives the account of
-// s.Credentials. It returns "" when there are no credentials, they cannot be
-// read or Docker Hub refuses them: the fetch then goes on anonymously, and
-// the log says why.
-func (s *DockerModelRunner) login(ctx context.Context, opt catalogsync.Options) string {
+// s.Credentials. Without one the fetch goes on anonymously. problem is empty
+// when that is because there is no account, and says what is wrong when there
+// is or may be one that could not be used: the repositories an anonymous
+// caller is not shown are then not known to be gone.
+func (s *DockerModelRunner) login(ctx context.Context, opt catalogsync.Options) (bearer, problem string) {
 	if s.Credentials == nil {
-		return ""
+		return "", ""
 	}
 	const anonymous = "Docker Model Runner models are listed anonymously, which Docker Hub stops at 100 repositories"
 	username, token, err := s.Credentials(ctx)
+	if errors.Is(err, ErrNoDockerHubAccount) {
+		log.Warn().Err(err).Msg("Not logged in to Docker Hub: " + anonymous)
+		return "", ""
+	}
 	if err != nil {
+		// The error may name an address, and the problem is given out by
+		// the API: it goes to the log only.
 		log.Warn().Err(err).Msg("Could not read the Docker Hub credentials: " + anonymous)
-		return ""
+		return "", "the Docker Hub account could not be read (see the server log)"
 	}
 	if username == "" || token == "" {
 		log.Warn().Msg("The Docker Hub credentials have no username or no token: " + anonymous)
-		return ""
+		return "", "the registered Docker Hub account has no user name or no token"
 	}
-	bearer, err := s.hubToken(ctx, opt, username, token)
+	bearer, err = s.hubToken(ctx, opt, username, token)
 	if err != nil {
 		log.Warn().Err(err).Msg("Docker Hub login failed: " + anonymous)
-		return ""
+		return "", "Docker Hub login failed: " + err.Error()
 	}
 	log.Info().Msg("Logged in to Docker Hub: Docker Model Runner models are all listed, not only the first 100 repositories")
-	return bearer
+	return bearer, ""
 }
 
 // hubToken exchanges an account name and a personal access token for the
@@ -142,10 +155,18 @@ func (s *DockerModelRunner) hubToken(ctx context.Context, opt catalogsync.Option
 // s.Credentials gives an account Docker Hub accepts, it lists every
 // repository of the namespace. Anonymously it lists up to opt.Limit of them:
 // Docker Hub refuses anonymous paging past the first 100 entries with 403,
-// and a refused later page ends the listing with what was read so far. A repository whose tags cannot be read is left out.
+// and a refused later page ends the listing with what was read so far.
+//
+// The fetch is incomplete when there is an account that could not be used,
+// when a later page of an anonymous listing failed in another way, and when
+// the tags of a repository could not be read.
 func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) ([]model.Model, error) {
 	n := limit(opt)
-	bearer := s.login(ctx, opt)
+	bearer, problem := s.login(ctx, opt)
+	var problems []string
+	if problem != "" {
+		problems = append(problems, problem+"; only what Docker Hub lists to an anonymous caller was read")
+	}
 	pageSize := min(n, 100)
 	if bearer != "" {
 		// The sync limit defaults to the 100 repositories an anonymous
@@ -163,8 +184,12 @@ func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) 
 			// is the end of the listing. Logged in, every page is given,
 			// and one that fails would leave a listing that looks whole
 			// and marks the models it misses stale.
+			err = fmt.Errorf("listing page %d of the %s repositories: %w", page, dmrNamespace, err)
 			if page == 1 || bearer != "" {
-				return nil, fmt.Errorf("listing page %d of the %s repositories: %w", page, dmrNamespace, err)
+				return nil, err
+			}
+			if !answered(err, http.StatusForbidden) {
+				problems = append(problems, err.Error())
 			}
 			break
 		}
@@ -180,20 +205,20 @@ func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) 
 	}
 
 	results := make([]*model.Model, len(names))
-	var failed atomic.Int64
+	truncated := len(problems) > 0
+	var failed unread
 	forEach(ctx, len(names), fetchWorkers, func(i int) {
 		m, err := s.fetchOne(ctx, opt, bearer, names[i], descriptions[i])
 		if err != nil {
-			failed.Add(1)
+			failed.add(catalogsync.ModelID("dmr", names[i]), err)
 		}
 		results[i] = m
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if n := failed.Load(); n > 0 {
-		log.Warn().Int64("repositories", n).Int("listed", len(names)).
-			Msg("Docker Hub did not give the tags of some Docker Model Runner repositories; they are left out of this run")
+	if len(failed.ids) > 0 {
+		problems = append(problems, failed.reason("the tags", "repositories", len(names)))
 	}
 	var out []model.Model
 	for _, m := range results {
@@ -201,16 +226,26 @@ func (s *DockerModelRunner) Fetch(ctx context.Context, opt catalogsync.Options) 
 			out = append(out, *m)
 		}
 	}
-	return keepValid(out), nil
+	out = keepValid(out)
+	if len(problems) > 0 {
+		return out, &catalogsync.Incomplete{
+			Gaps:   modelcat.Gaps{Truncated: truncated, Unread: failed.ids},
+			Reason: strings.Join(problems, "; "),
+		}
+	}
+	return out, nil
 }
 
 // fetchOne reads the tags of one repository. It returns no model and no
-// error for a repository without a tag that names a format, and the error
-// when its tags could not be read.
+// error for a repository that is gone or has no tag that names a format, and
+// the error when its tags could not be read.
 func (s *DockerModelRunner) fetchOne(ctx context.Context, opt catalogsync.Options, bearer, name, description string) (*model.Model, error) {
 	u := fmt.Sprintf("%s/v2/namespaces/%s/repositories/%s/tags?page_size=100", s.HubURL, dmrNamespace, url.PathEscape(name))
 	var tags dmrTagPage
 	if err := getJSONAs(ctx, opt, u, "", bearer, &tags); err != nil {
+		if answered(err, http.StatusNotFound) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	seen := map[string]bool{}

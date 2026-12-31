@@ -67,12 +67,21 @@ const (
 type Keys interface {
 	// Check reports whether a Save would succeed.
 	Check() error
-	// Save keeps the two in place of any saved before.
+	// Save makes the two the current pair and keeps those saved before.
 	Save(unsealKey, rootToken string) error
-	// Clear removes what was saved. Nothing saved is not an error.
-	Clear() error
-	// Load returns ErrNoKeys when nothing was saved.
-	Load() (unsealKey, rootToken string, err error)
+	// Promote makes the pair with id the current one.
+	Promote(id uint) error
+	// Load returns every pair saved, the current one first. It returns
+	// ErrNoKeys when nothing was saved.
+	Load() ([]KeyPair, error)
+}
+
+// KeyPair is what one initialization of OpenBao gave.
+type KeyPair struct {
+	// ID names the pair to Promote.
+	ID        uint
+	UnsealKey string
+	RootToken string
 }
 
 // Secret is what is stored at one path.
@@ -93,41 +102,67 @@ type Client struct {
 	initHTTP *http.Client
 	keys     Keys
 
-	// mu guards token and closed, and lets one caller at a time bring
-	// OpenBao up.
+	// life ends with Close, and with it the bring-up in progress.
+	life context.Context
+	stop context.CancelFunc
+
+	// mu guards the fields below. No call to OpenBao is made while it is
+	// held.
 	mu sync.Mutex
-	// token is the root token. Empty until OpenBao was found ready.
-	token string
+	// running is the bring-up in progress, nil when there is none.
+	running *bringUp
+	// up is the last bring-up when it found OpenBao ready and no call was
+	// refused since, nil otherwise.
+	up *bringUp
 	// closed is set by Close.
 	closed bool
+}
+
+// bringUp is one run of prepare, shared by every caller that needs OpenBao
+// while it runs. token and err are set before done is closed.
+type bringUp struct {
+	done chan struct{}
+	// token is the root token.
+	token string
+	err   error
 }
 
 // New returns a client for the OpenBao at addr that keeps its unseal key in
 // keys.
 func New(addr string, keys Keys) *Client {
+	life, stop := context.WithCancel(context.Background())
+	// OpenBao is asked directly whatever HTTP_PROXY says: the requests carry
+	// the unseal key, the root token and the secrets in plain text.
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
 	return &Client{
+		life:     life,
+		stop:     stop,
 		addr:     strings.TrimRight(addr, "/"),
-		http:     &http.Client{Timeout: 10 * time.Second},
-		initHTTP: &http.Client{},
+		http:     &http.Client{Timeout: 10 * time.Second, Transport: direct},
+		initHTTP: &http.Client{Transport: direct},
 		keys:     keys,
 	}
 }
 
-// Close waits up to timeout for the call in progress, an initialization of
-// OpenBao and the saving of its unseal key for one, and makes every later
-// call fail with ErrClosed. It reports whether nothing was left in progress.
-// Call it before the Keys are closed and the process ends: an OpenBao that
-// was initialized and whose key was not saved cannot be opened.
+// Close makes every later call fail with ErrClosed, stops the bring-up in
+// progress and waits up to timeout for it to end. An initialization of
+// OpenBao is not stopped but waited for, the saving of its unseal key
+// included. It reports whether no bring-up was left in progress. A read or
+// write of a secret that was already sent goes on. Call it before the Keys
+// are closed and the process ends: an OpenBao that was initialized and whose
+// key was not saved cannot be opened.
 func (c *Client) Close(timeout time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		c.mu.Lock()
-		c.closed = true
-		c.mu.Unlock()
-		close(done)
-	}()
+	c.mu.Lock()
+	c.closed = true
+	running := c.running
+	c.mu.Unlock()
+	c.stop()
+	if running == nil {
+		return true
+	}
 	select {
-	case <-done:
+	case <-running.done:
 		return true
 	case <-time.After(timeout):
 		return false
@@ -136,8 +171,7 @@ func (c *Client) Close(timeout time.Duration) bool {
 
 // WaitReady brings OpenBao up, trying again until it is ready or ctx ends,
 // and reports whether it is ready. It logs every change of what stands in
-// the way. Reads and writes do not
-// need it: each brings OpenBao up itself when it has to. It is there so that
+// the way. Reads and writes do not need it: each brings OpenBao up itself when it has to. It is there so that
 // OpenBao is unsealed soon after a start and the log says how that went.
 func (c *Client) WaitReady(ctx context.Context) bool {
 	last := ""
@@ -167,70 +201,149 @@ func (c *Client) WaitReady(ctx context.Context) bool {
 // Prepare brings OpenBao to where secrets can be read and written: it
 // initializes it when it is new, unseals it when it is sealed and turns the
 // KV v2 engine on when it is off. It changes nothing when all of that is done.
+//
+// It returns when ctx ends, and what it started goes on for the next caller.
 func (c *Client) Prepare(ctx context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.prepare(ctx)
+	c.up = nil
+	c.mu.Unlock()
+	_, err := c.ready(ctx)
+	return err
 }
 
-func (c *Client) prepare(ctx context.Context) error {
-	c.token = ""
+// ready returns the bring-up that found OpenBao ready. When there is none it
+// waits for the one in progress, or starts one, until ctx ends.
+func (c *Client) ready(ctx context.Context) (*bringUp, error) {
+	c.mu.Lock()
 	if c.closed {
-		return ErrClosed
+		c.mu.Unlock()
+		return nil, ErrClosed
 	}
+	if c.up != nil {
+		defer c.mu.Unlock()
+		return c.up, nil
+	}
+	run := c.running
+	if run == nil {
+		run = &bringUp{done: make(chan struct{})}
+		c.running = run
+		go c.runBringUp(run)
+	}
+	c.mu.Unlock()
+
+	select {
+	case <-run.done:
+		return run, run.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+	}
+}
+
+// runBringUp runs prepare for run and gives its result to those that wait.
+func (c *Client) runBringUp(run *bringUp) {
+	run.token, run.err = c.prepare(c.life)
+	c.mu.Lock()
+	c.running = nil
+	if run.err == nil {
+		c.up = run
+	} else if c.closed {
+		run.err = ErrClosed
+	}
+	c.mu.Unlock()
+	close(run.done)
+}
+
+// refused makes the next call bring OpenBao up again, unless that was done
+// since up was.
+func (c *Client) refused(up *bringUp) {
+	c.mu.Lock()
+	if c.up == up {
+		c.up = nil
+	}
+	c.mu.Unlock()
+}
+
+// prepare does what Prepare says and returns the root token. One runs at a
+// time.
+func (c *Client) prepare(ctx context.Context) (string, error) {
 	state, err := c.sealStatus(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if !state.Initialized {
 		// OpenBao gives the unseal key once, so the place it goes to is
 		// tried before the key exists.
 		if err := c.keys.Check(); err != nil {
-			return err
+			return "", err
 		}
-		if _, _, err := c.keys.Load(); err == nil {
+		if _, err := c.keys.Load(); err == nil {
 			log.Warn().Str("openbao", c.addr).Msg("OpenBao is new although an unseal key is stored: " +
-				"its data was lost. It is initialized again, its key replaces the stored one, " +
-				"and the secrets it held are gone")
+				"its data is missing. It is initialized again and holds no secrets. The stored key " +
+				"is kept beside the new one and opens the data when it is put back")
 		}
 		if err := c.initializeAndSave(ctx); err != nil {
-			return err
+			return "", err
 		}
 		log.Info().Str("openbao", c.addr).Msg("OpenBao was initialized, and its unseal key and root token were stored")
 		state.Sealed = true
 	} else if state.Threshold != 1 || state.Shares != 1 {
 		// AI-App initializes with one unseal key. Another number means
 		// something else initialized this OpenBao: the key is not sent to it.
-		return ErrForeign
+		return "", ErrForeign
 	}
 
-	unsealKey, rootToken, err := c.keys.Load()
+	pairs, err := c.keys.Load()
 	if errors.Is(err, ErrNoKeys) {
-		return ErrForeign
+		return "", ErrForeign
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	if state.Sealed {
-		if err := c.unseal(ctx, unsealKey); err != nil {
-			return fmt.Errorf("unsealing OpenBao: %w", err)
+	// The current pair is tried first. An earlier one opens the OpenBao when
+	// data that was missing at an initialization was put back since.
+	refusal := ErrForeign
+	for i, pair := range pairs {
+		if state.Sealed {
+			err := c.unseal(ctx, pair.UnsealKey)
+			if errors.Is(err, errKeyRefused) {
+				continue
+			}
+			if err != nil {
+				return "", fmt.Errorf("unsealing OpenBao: %w", err)
+			}
+			state.Sealed = false
+			log.Info().Str("openbao", c.addr).Msg("OpenBao was unsealed")
 		}
-		log.Info().Str("openbao", c.addr).Msg("OpenBao was unsealed")
+		err := c.ensureKV(ctx, pair.RootToken)
+		if errors.Is(err, ErrDenied) {
+			refusal = ErrDenied
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if i > 0 {
+			log.Warn().Str("openbao", c.addr).Msg("OpenBao holds the data of an earlier initialization again: " +
+				"it was opened with the key kept for it")
+			if err := c.keys.Promote(pair.ID); err != nil {
+				log.Error().Err(err).Str("openbao", c.addr).
+					Msg("The key that opened OpenBao stays an earlier one: it is tried after the current one")
+			}
+		}
+		return pair.RootToken, nil
 	}
-
-	if err := c.ensureKV(ctx, rootToken); err != nil {
-		return err
-	}
-	c.token = rootToken
-	return nil
+	return "", refusal
 }
 
 // initializeAndSave initializes OpenBao and saves the unseal key it gives.
-// OpenBao gives that key once, so the step does not end with ctx: a caller
-// that hangs up after OpenBao was initialized and before its key was saved
-// would leave an OpenBao nothing can open.
+// OpenBao gives that key once, so the step does not end with ctx once it has
+// begun: a client closed after OpenBao was initialized and before its key was
+// saved would leave an OpenBao nothing can open.
 func (c *Client) initializeAndSave(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// initTimeout alone bounds the request: the timeout of the other calls
 	// is shorter than a slow disk may take, and giving up on an OpenBao that
 	// goes on to finish loses its key.
@@ -245,14 +358,11 @@ func (c *Client) initializeAndSave(ctx context.Context) error {
 			return nil
 		}
 		if attempt == saveAttempts {
-			// A key stored before opens nothing anymore: better none than
-			// one that is refused from then on.
-			if clearErr := c.keys.Clear(); clearErr != nil {
-				log.Error().Err(clearErr).Str("openbao", c.addr).
-					Msg("The unseal key stored before could not be removed: OpenBao will refuse it")
-			}
-			return fmt.Errorf("OpenBao was initialized but its unseal key was not saved, so it cannot be "+
+			err = fmt.Errorf("OpenBao was initialized but its unseal key was not saved, so it cannot be "+
 				"unsealed again: empty its data folder and start over: %w", err)
+			// Logged here too: whoever waited may be gone.
+			log.Error().Err(err).Str("openbao", c.addr).Msg("The unseal key of OpenBao was lost")
+			return err
 		}
 		time.Sleep(saveRetryDelay)
 	}
@@ -306,10 +416,16 @@ func (c *Client) initialize(ctx context.Context) (unsealKey, rootToken string, e
 	return out.Keys[0], out.RootToken, nil
 }
 
+// errKeyRefused means the unseal key is not the one of this OpenBao.
+var errKeyRefused = errors.New("OpenBao refused the unseal key")
+
 func (c *Client) unseal(ctx context.Context, unsealKey string) error {
 	status, body, err := c.call(ctx, http.MethodPost, "/v1/sys/unseal", "", map[string]string{"key": unsealKey})
 	if err != nil {
 		return err
+	}
+	if status == http.StatusBadRequest {
+		return errKeyRefused
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("POST /v1/sys/unseal: %s", http.StatusText(status))
@@ -442,18 +558,12 @@ func (c *Client) DeleteKV(ctx context.Context, path string) error {
 // once more when it answers that it is sealed or refuses the token: it was
 // restarted, or its data was lost, since the last call.
 func (c *Client) do(ctx context.Context, method, path string, payload any) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for attempt := 0; ; attempt++ {
-		if c.closed {
-			return nil, ErrClosed
+		up, err := c.ready(ctx)
+		if err != nil {
+			return nil, err
 		}
-		if c.token == "" {
-			if err := c.prepare(ctx); err != nil {
-				return nil, err
-			}
-		}
-		status, body, err := c.call(ctx, method, path, c.token, payload)
+		status, body, err := c.call(ctx, method, path, up.token, payload)
 		if err != nil {
 			return nil, err
 		}
@@ -463,7 +573,7 @@ func (c *Client) do(ctx context.Context, method, path string, payload any) ([]by
 		case status == http.StatusNotFound:
 			return nil, ErrNotFound
 		case status == http.StatusServiceUnavailable || status == http.StatusForbidden:
-			c.token = ""
+			c.refused(up)
 			if attempt == 0 {
 				continue
 			}

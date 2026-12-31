@@ -1,8 +1,10 @@
 # Build stage.
 #
-# The Go version is pinned to the one in go.mod rather than to "latest", so that
-# a rebuild months from now produces the binary this was verified with.
-FROM golang:1.26-alpine AS build
+# The Go version is pinned to a patch release of the one in go.mod rather than to
+# "latest", so that a rebuild months from now produces the binary this was
+# verified with. Do not go below 1.26.12: it fixes GO-2026-7037 and GO-2026-7039,
+# which a request to the server can reach.
+FROM golang:1.26.12-alpine AS build
 
 WORKDIR /src
 

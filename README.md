@@ -84,7 +84,7 @@ sends nothing to Semaphore, and node control is blocked. The gate is a service s
 
 ### 1. Run it locally with no configuration (no cloud needed)
 
-Requires Go 1.26 or later.
+Requires Go 1.26 or later; use 1.26.12, 1.27.5 or later, which fix GO-2026-7037 and GO-2026-7039.
 
 ```sh
 git clone https://github.com/cloud-barista/ai-app.git
@@ -124,10 +124,19 @@ CB-Tumblebug is **not** included in the compose file; the containers look for it
 `http://host.docker.internal:1323/tumblebug` with its stock account (`default` / `default`). With one running there, `docker compose up -d`
 alone gives a working setup: `curl localhost:8090/aiapp/status` shows CB-Tumblebug and Semaphore connected.
 
+The compose file also runs an OpenBao for the Docker Hub account of the catalog sync. On a host that cannot pull its image
+`docker compose up` fails as a whole; put `AIAPP_OPENBAO_PROFILE=off` and `AIAPP_VAULT_ADDR=` in `.env` to leave it out, and
+`docker compose rm -sf openbao` to remove one that already runs.
+
 The defaults suit a development host on a trusted network. Semaphore is published on every interface at port `3001` with the
 admin `admin` / `default`, and whoever logs in can run playbooks on the nodes being deployed to. Set `AIAPP_SEMAPHORE_PASSWORD` in `.env`
 before the first start anywhere else. The console links each playbook run to its Semaphore task on the host name the console
 was opened with, so no address has to be configured.
+
+AI-App runs without Semaphore: `docker compose up -d ai-app-server` leaves it out. When both are stopped, Semaphore stays up until
+AI-App has ended, so that running deployments can stop their tasks and delete their SSH keys there. `docker compose stop`, `down` and
+`restart` therefore take up to 2 minutes while deployments run, and stopping only Semaphore takes about 2 seconds longer while AI-App
+runs. Do not shorten that with `-t`, which can leave a key in Semaphore.
 
 ### 3. Deploy to real nodes
 
@@ -239,7 +248,7 @@ Two API layers, two kinds of callers:
 | Layer | Address | Auth |
 |---|---|---|
 | Management API | `http://<ai-app-host>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (readiness, console and Swagger are open) |
-| Inference service | vLLM `http://<node>:8000/v1`, Ollama `http://<node>:11434` (OpenAI compatible under `/v1`) | vLLM: `Authorization: Bearer <apiKey>` on every path (401 without it), also those vLLM itself leaves open such as `/invocations` and `/pooling`; only `/health` and `/metrics` are open. The key is per deployment, given as `inference.apiKey` or generated, kept on redeploy, and read from `GET /aiapp/endpoints`. Ollama: none, it has no API key support |
+| Inference service | vLLM `http://<node>:8000/v1`, Ollama `http://<node>:11434` (OpenAI compatible under `/v1`), Docker Model Runner `http://<node>:12434/engines/v1` | vLLM: `Authorization: Bearer <apiKey>` on every path (401 without it), also those vLLM itself leaves open such as `/invocations` and `/pooling`; only `/health` and `/metrics` are open. The key is per deployment, given as `inference.apiKey` or generated, kept on redeploy, and read from `GET /aiapp/endpoints`. Ollama and Docker Model Runner: none, they have no API key support. The port of Docker Model Runner also serves its management API, so whoever reaches it can pull (`POST /models/create`) and delete models |
 | Application | `http://<node>:<port>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | the application's own login |
 
 ## API
@@ -428,8 +437,8 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_CATALOG_SYNC_INTERVAL` | `24h` | App | Sync interval. With no source reachable it retries after 5m, 15m, 1h |
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | Comma separated: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. The last two are off by default because no runtime serves them yet. Models of a source left out are deleted at the end of each run (never `seed` or `manual` ones) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | Models per source (per task for Hugging Face) |
-| `AIAPP_VAULT_ADDR` | | App | Address of the OpenBao that keeps the Docker Hub account the catalog sync logs in with, so that it lists Docker Model Runner models past the 100 repositories Docker Hub shows an anonymous caller. AI-App initializes and unseals that OpenBao itself; the account is registered with `PUT /aiapp/credentials/dockerhub`. Compose defaults it to its own `openbao` service. Empty, or with OpenBao not answering or holding no account, the listing is anonymous |
-| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | Folder the unseal key and the root token of that OpenBao are kept in, encrypted with an RSA key pair made beside them. Whoever can read the whole folder can open the OpenBao. Back it up together with the OpenBao data: neither opens without the other |
+| `AIAPP_VAULT_ADDR` | | App | Address of the OpenBao that keeps the Docker Hub account the catalog sync logs in with, so that it lists Docker Model Runner models past the 100 repositories Docker Hub shows an anonymous caller. AI-App initializes and unseals that OpenBao itself; the account is registered with `PUT /aiapp/credentials/dockerhub`. Compose defaults it to its own `openbao` service. Empty, or with OpenBao not answering or holding no account, the listing is anonymous. When there is an account that could not be read or was refused, that run marks no model stale and `GET /aiapp/catalog/sync` says why (`sources[].incomplete`) |
+| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | Folder the unseal key and the root token of that OpenBao are kept in, encrypted with an RSA key pair made beside them. Whoever can read the whole folder can open the OpenBao. Back it up together with the OpenBao data: neither opens without the other. An OpenBao that comes up without its data is initialized again; the earlier key is kept, and opens that data when it is put back |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | Uploaded applications, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | Upload size limit (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | Semaphore address without `/api`. Empty fails real deployments when they reach Semaphore |

@@ -65,7 +65,7 @@ Semaphore 에 아무것도 보내지 않으며, 노드 제어는 막힙니다. �
 
 ### 1. 설정 없이 로컬에서 띄우기 (클라우드 불필요)
 
-Go 1.26 이상이 필요합니다.
+Go 1.26 이상이 필요합니다. GO-2026-7037, GO-2026-7039 가 고쳐진 1.26.12 나 1.27.5 이상을 쓰세요.
 
 ```sh
 git clone https://github.com/cloud-barista/ai-app.git
@@ -105,10 +105,19 @@ compose 에 CB-Tumblebug 은 **들어 있지 않습니다.** 컨테이너는 이
 기본 계정(`default` / `default`)으로 찾습니다. 거기에 CB-Tumblebug 이 떠 있으면 `docker compose up -d` 만으로 다 연결됩니다.
 `curl localhost:8090/aiapp/status` 에 CB-Tumblebug 과 Semaphore 가 연결된 것으로 나옵니다.
 
+compose 는 카탈로그 수집에 쓸 Docker Hub 계정을 두는 OpenBao 도 띄웁니다. 그 이미지를 받을 수 없는 호스트에서는 `docker compose up`
+전체가 실패합니다. `.env` 에 `AIAPP_OPENBAO_PROFILE=off` 와 `AIAPP_VAULT_ADDR=` 를 넣으면 OpenBao 를 빼고 띄우고, 이미 떠 있는 것은
+`docker compose rm -sf openbao` 로 지웁니다.
+
 기본값은 믿을 수 있는 네트워크 안의 개발 호스트용입니다. Semaphore 는 `3001` 포트로 모든 인터페이스에 열리고 관리자는
 `admin` / `default` 입니다. 로그인한 사람은 배포 대상 노드에 playbook 을 돌릴 수 있으므로, 그 밖의 환경에서는 처음 띄우기 전에
 `.env` 에 `AIAPP_SEMAPHORE_PASSWORD` 를 넣습니다. 콘솔은 playbook 실행마다 붙는 Semaphore 링크를 콘솔을 연 호스트 이름으로
 열기 때문에 주소를 따로 설정할 필요가 없습니다.
+
+AI-App 은 Semaphore 없이도 돕니다. `docker compose up -d ai-app-server` 로 띄우면 Semaphore 는 뜨지 않습니다. 둘을 같이 멈추면
+Semaphore 는 AI-App 이 끝날 때까지 떠 있습니다. 진행 중인 배포가 Semaphore 작업을 멈추고 등록해 둔 SSH 키를 지울 수 있게 하기
+위해서입니다. 그래서 배포가 진행 중이면 `docker compose stop`, `down`, `restart` 가 최대 2분 걸리고, AI-App 이 떠 있을 때 Semaphore 만
+멈추면 2초쯤 더 걸립니다. `-t` 로 시간을 줄이면 Semaphore 에 키가 남을 수 있습니다.
 
 ### 3. 실제 노드에 배포하기
 
@@ -219,7 +228,7 @@ API 는 두 층이고 부르는 쪽이 다릅니다.
 | 층 | 주소 | 인증 |
 |---|---|---|
 | 관리 API | `http://<AI-App 호스트>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (준비 상태, 콘솔, Swagger 는 열려 있음) |
-| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환) | vLLM: 모든 경로에 `Authorization: Bearer <apiKey>` (없으면 401). vLLM 이 스스로는 막지 않는 `/invocations`·`/pooling` 등도 포함이고 `/health` 와 `/metrics` 만 열림. 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama: 없음 (API 키 기능이 없음) |
+| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환), Docker Model Runner `http://<노드>:12434/engines/v1` | vLLM: 모든 경로에 `Authorization: Bearer <apiKey>` (없으면 401). vLLM 이 스스로는 막지 않는 `/invocations`·`/pooling` 등도 포함이고 `/health` 와 `/metrics` 만 열림. 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama, Docker Model Runner: 없음 (API 키 기능이 없음). Docker Model Runner 는 같은 포트로 관리 API 도 열려, 닿는 누구나 모델을 받게 하거나(`POST /models/create`) 지울 수 있음 |
 | 응용 | `http://<노드>:<포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체 로그인 |
 
 ## API
@@ -404,8 +413,8 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_CATALOG_SYNC_INTERVAL` | `24h` | App | 수집 주기. 닿는 출처가 없으면 5분, 15분, 1시간 뒤 먼저 다시 시도 |
 | `AIAPP_CATALOG_SYNC_SOURCES` | `huggingface,ollama,docker-model-runner` | App | 쉼표로 나눈 출처: `huggingface`, `ollama`, `docker-model-runner`, `ngc`, `kaggle`. 뒤의 둘은 띄울 런타임이 아직 없어 기본으로 꺼 둠. 빠진 출처의 모델은 수집이 끝날 때마다 지움(`seed`, `manual` 은 지우지 않음) |
 | `AIAPP_CATALOG_SYNC_LIMIT` | `100` | App | 출처마다(HF 는 태스크마다) 받는 모델 수 |
-| `AIAPP_VAULT_ADDR` | | App | 카탈로그 수집이 로그인할 Docker Hub 계정을 보관하는 OpenBao 주소. 계정이 있으면 로그인해서, Docker Hub 가 로그인하지 않은 요청에 보여 주는 100개를 넘겨 Docker Model Runner 모델을 읽음. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풂. 계정은 `PUT /aiapp/credentials/dockerhub` 로 등록. compose 에서는 기본값이 자기 `openbao` 서비스. 비어 있거나 OpenBao 가 응답하지 않거나 계정이 없으면 로그인 없이 읽음 |
-| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | 그 OpenBao 의 unseal 키와 루트 토큰을 두는 폴더. 같은 폴더에 만드는 RSA 키 쌍으로 암호화해 둠. 폴더를 통째로 읽을 수 있으면 OpenBao 를 열 수 있음. OpenBao 데이터와 함께 백업해야 함(한쪽만으로는 열 수 없음) |
+| `AIAPP_VAULT_ADDR` | | App | 카탈로그 수집이 로그인할 Docker Hub 계정을 보관하는 OpenBao 주소. 계정이 있으면 로그인해서, Docker Hub 가 로그인하지 않은 요청에 보여 주는 100개를 넘겨 Docker Model Runner 모델을 읽음. 이 OpenBao 는 AI-App 이 직접 초기화하고 봉인을 풂. 계정은 `PUT /aiapp/credentials/dockerhub` 로 등록. compose 에서는 기본값이 자기 `openbao` 서비스. 비어 있거나 OpenBao 가 응답하지 않거나 계정이 없으면 로그인 없이 읽음. 계정을 읽지 못했거나 거절된 회차에는 어떤 모델도 `stale` 로 만들지 않고 `GET /aiapp/catalog/sync` 의 `sources[].incomplete` 에 이유를 남김 |
+| `AIAPP_VAULT_KEY_DIR` | `./data/vault-keys` | App | 그 OpenBao 의 unseal 키와 루트 토큰을 두는 폴더. 같은 폴더에 만드는 RSA 키 쌍으로 암호화해 둠. 폴더를 통째로 읽을 수 있으면 OpenBao 를 열 수 있음. OpenBao 데이터와 함께 백업해야 함(한쪽만으로는 열 수 없음). OpenBao 가 데이터 없이 뜨면 새로 초기화하되 이전 키도 남겨 두므로, 데이터를 되돌리면 그 키로 다시 열림 |
 | `AIAPP_APP_STORE_DIR` | `./data/apps` | App | 업로드한 응용, `<name>/<version>/` |
 | `AIAPP_APP_UPLOAD_MAX_BYTES` | `268435456` | App | 업로드 크기 상한 (256 MiB) |
 | `AIAPP_SEMAPHORE_URL` | | App | `/api` 없는 Semaphore 주소. 비면 실제 배포가 Semaphore 단계에서 실패 |

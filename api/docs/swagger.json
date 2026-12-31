@@ -1,7 +1,7 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "Keeps an AI model catalog (models, the artifacts each is published as, and the inference runtime profiles they run on), registers AI applications as a name, files and a script with versions, deploys an inference service or an application onto nodes CB-Tumblebug already runs through Semaphore, publishes the same capabilities as MCP tools and archives every deploy and control call. Automation engine routes and the partner natural language agent routes are forwarded to their own processes.",
+        "description": "Keeps an AI model catalog (models, the artifacts each is published as, and the inference runtime profiles they run on), registers AI applications as a name, files and a script with versions, deploys an inference service or an application onto nodes CB-Tumblebug already runs through Semaphore, publishes the same capabilities as MCP tools and archives every deploy and control call. Automation engine routes and the partner natural language agent routes are forwarded to their own processes.\nWith authentication off, a request is answered only under an IP address, localhost, a name without a dot or a name in AIAPP_ALLOWED_HOSTS, and gets 403 otherwise. A write request from a web page of another site gets 403 with or without authentication. A request body over 4 MiB gets 413, except on POST /apps, which has a bound of its own.",
         "title": "AI-MCMP AI-App Service (Prototype)",
         "contact": {},
         "license": {
@@ -182,7 +182,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Remove an AI application with every version and its stored files. Applications already deployed on nodes are untouched",
+                "description": "Remove an AI application with every version and its stored files. Applications already deployed on nodes are untouched. The version numbers stay taken: the next upload under the name gets the number after the highest one it ever had",
                 "produces": [
                     "application/json"
                 ],
@@ -386,7 +386,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Report whether the catalog sync is enabled and running, how long it waits between scheduled runs, and how the last run of each configured source went: when it started and finished, how many models the source returned, what they did to the catalog (added, updated, marked stale, skipped because another origin holds the id, dropped as invalid) and the error when the source failed. A failed source leaves its entries as they were. removed counts, by origin, the entries the last run deleted because their source is not in AIAPP_CATALOG_SYNC_SOURCES. Before a source has run once only its name is given. With AIAPP_CATALOG_SYNC_ENABLED off, enabled is false and sources is empty.",
+                "description": "Report whether the catalog sync is enabled and running, how long it waits between scheduled runs, and how the last run of each configured source went: when it started and finished, how many models the source returned, what they did to the catalog (added, updated, marked stale, kept because the run could not read them, skipped because another origin holds the id, dropped as invalid), why it read a part of the source only (incomplete) and the error when the source failed. A failed source leaves its entries as they were, and so does an incomplete one with the entries it did not read. removed counts, by origin, the entries the last run deleted because their source is not in AIAPP_CATALOG_SYNC_SOURCES. Before a source has run once only its name is given. With AIAPP_CATALOG_SYNC_ENABLED off, enabled is false and sources is empty.",
                 "produces": [
                     "application/json"
                 ],
@@ -410,7 +410,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Start one run of every configured source in the background and return at once with the status, running true. Poll GET /catalog/sync for the results. The sync adds the models a source lists, updates the ones it added before (keeping runtimes[].verifiedAt), marks stale the ones the source no longer lists and never changes a model of origin seed or manual or of another source. At the end of the run it deletes the models of every source that is not configured in AIAPP_CATALOG_SYNC_SOURCES; seed and manual models are never deleted. Only one run happens at a time: while one is in progress, including the scheduled one, this answers 409.",
+                "description": "Start one run of every configured source in the background and return at once with the status, running true. Poll GET /catalog/sync for the results. The sync adds the models a source lists, updates the ones it added before (keeping runtimes[].verifiedAt), marks stale the ones the source no longer lists (not the ones it could not read, such as when a login or a request failed) and never changes a model of origin seed or manual or of another source. At the end of the run it deletes the models of every source that is not configured in AIAPP_CATALOG_SYNC_SOURCES; seed and manual models are never deleted. Only one run happens at a time: while one is in progress, including the scheduled one, this answers 409.",
                 "produces": [
                     "application/json"
                 ],
@@ -484,7 +484,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Store the Docker Hub user name and personal access token the catalog sync logs in with, in place of any registered before. Docker Hub gives an anonymous caller the first 100 repositories of the ai namespace only; logged in, the sync lists every Docker Model Runner model. The account is kept in the OpenBao AI-App runs (AIAPP_VAULT_ADDR), which AI-App initializes and unseals itself, and is used from the next run of the sync: POST /catalog/sync starts one. The token is never returned by any route. AI-App does not check the account against Docker Hub here: a refused login is reported in the log of the sync, which then lists anonymously. Send this over a connection nobody else can read: the body carries the token.",
+                "description": "Store the Docker Hub user name and personal access token the catalog sync logs in with, in place of any registered before. Docker Hub gives an anonymous caller the first 100 repositories of the ai namespace only; logged in, the sync lists every Docker Model Runner model. The account is kept in the OpenBao AI-App runs (AIAPP_VAULT_ADDR), which AI-App initializes and unseals itself, and is used from the next run of the sync: POST /catalog/sync starts one. The token is never returned by any route. AI-App does not check the account against Docker Hub here: a refused login is reported in the log and in sources[].incomplete of GET /catalog/sync, and the sync then lists anonymously, marking nothing stale. Send this over a connection nobody else can read: the body carries the token.",
                 "consumes": [
                     "application/json"
                 ],
@@ -664,7 +664,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deploy an inference service or an uploaded AI application onto nodes CB-Tumblebug already runs. This service does not create VMs.\n\ntype inference needs inference: modelId and artifactId from GET /models, and optionally runtimeId (a runtime profile from GET /runtimes the artifact lists; defaults to its first), gpu and args (extra runtime arguments appended after the ones the service sets and the catalog args of the artifact, runtimes[].args, which a repeated flag here overrides for vllm, such as [\"--max-model-len\",\"32768\"] for vllm; at most 32, each 1 to 256 characters without control characters, never --model, --port or --host; ollama and docker-model-runner refuse them). docker-model-runner runs its CUDA image (gpuImage of the profile) with gpu on and its CPU image otherwise; with gpu on the deployment succeeds only for a model that answers a chat completion or an embedding request, because one is sent to load the model before the GPU is checked. A docker-compose.yml is rendered from the artifact and the runtime profile (preview it with GET /models/{modelId}/artifacts/{artifactId}/compose). type app needs app: name and version (0 takes the latest) from GET /apps. Both take env, written to a .env file next to the deployed files; names match [A-Z_][A-Z0-9_]*, values hold no line break and no single quote.\n\nEach target is {kind: node, nsId, infraId, nodeId, sshUser}. The cloud, region, zone, address, SSH user and SSH key are read from the node in CB-Tumblebug (public IP, or private IP when there is none). sshUser is optional (1 to 32 characters matching [a-z_][a-z0-9_-]*) and replaces the SSH user CB-Tumblebug reports (nodeUserName) in the Semaphore inventory, while the key stays the one CB-Tumblebug holds. Without sshUser, before the playbooks of a node run, the service logs in to the node over SSH with that key (authentication only, no command, 10 seconds per attempt, at most 6 attempts) as the CB-Tumblebug user and keeps it when the node accepts it. CB-Tumblebug creates its login user cb-user with useradd -G sudo, which fails on images without a sudo group (RHEL, Rocky, AlmaLinux and Amazon Linux use wheel), and such a node has no cb-user, while the image default user accepts the same key. So when the node refuses the CB-Tumblebug user, the default users of the node image (from its osType: ec2-user for Amazon Linux, RHEL and SUSE, rocky, almalinux then ec2-user, centos, fedora, opc then ec2-user for Oracle Linux, admin for Debian, ubuntu; ec2-user, ubuntu and admin for an OS not recognized; never root) are tried in order and the first accepted is used, with a note naming both users. When every user is refused, or the node cannot be reached yet (still booting), the CB-Tumblebug user is kept and a note says so; install-docker then waits for the node as before. nodes[].sshUser and nodes[].steps[].sshUser record the user the playbooks ran as, and nodes[].sshUserSource where it came from (request, tumblebug or fallback). kind k8s is reserved and answered with 422. When gpu is omitted it is taken from the node spec (acceleratorType gpu); a spec that cannot be read means no GPU, and nodes[].notes says why.\n\nFor every node, in parallel up to a bound: the files are placed in \u003cAIAPP_STAGE_ROOT\u003e/\u003cid\u003e/\u003ccsp\u003e-\u003cnodeId\u003e/, then Semaphore runs, on a GPU node, install-gpu-driver (on Ubuntu, when no driver answers yet, it installs one from apt without DKMS where it can, so Secure Boot needs no MOK enrollment: NVIDIA with ubuntu-drivers install --gpgpu, or on an Azure NV-series node with an NVIDIA GPU (M60, NVads A10 v5) the GRID driver Microsoft publishes (a .run installer built with DKMS, so such a node needs Secure Boot off and fails with a message otherwise), AMD with the amdgpu module of the kernel and the firmware package of AMD's GPU repository plus amd-smi, and reboots the node once; the vendor is the PCI vendor of the display controller; other distributions are left as they are), then install-docker (with the NVIDIA Container Toolkit on a GPU node) and then compose-up (inference, which waits for the runtime health path from the node itself and, when the node uses the GPU, checks that the runtime runs on it: a vllm process in nvidia-smi, or an ollama log line of inference compute on CUDA or ROCm; the line found is kept in nodes[].gpuCheck) or copy-and-run (app, which runs the app script from the folder the files are copied to, then waits until every app port answers HTTP and fails the node when a container of the project restarted or exited with a non-zero code). On the node the files go to /opt/aiapp/\u003cwork key\u003e and run as compose project aiapp-\u003cwork key\u003e, where the work key is ms-\u003cruntimeId\u003e for an inference service and app-\u003cname\u003e for an app; nodes[].workKey and nodes[].nodeDir record them. Deploying the same work key to a node again replaces the previous deployment there. The SSH key is registered in Semaphore for the run only and deleted afterwards; it is never part of a record, a log or a response.\n\nOnce the playbooks of a node succeed, the ports the deployment serves (nodes[].ports: the runtime port of an inference service; for an app, app.ports or else the ports the app version was uploaded with) are opened over TCP inbound from 0.0.0.0/0 in every CB-Tumblebug security group the node lists (securityGroupIds). Ports a group already lets in are not sent again. nodes[].openedPorts lists, per group and port, whether the rule was added or already there. A port that cannot be opened does not fail the node: nodes[].portsError says why and a note points to it. AIAPP_DEPLOYMENT_OPEN_PORTS=false (true by default) turns port opening off; the ports are then only recorded, with a note. A dry run opens nothing; nodes[].ports still lists the ports it would open.\n\nThe request is checked against the catalogs first: a malformed request is 400, an unknown model, artifact, runtime or app is 404, and an artifact the runtime cannot run is 422. Every target node is then read from CB-Tumblebug: a node or infra CB-Tumblebug does not have is 404 naming the target nsId/infraId/nodeId, and CB-Tumblebug failing or not answering is 502. A refused request leaves no record. An accepted request answers 202 with the record in status pending; follow it with GET /deployments/{id}/progress until done is true (or GET /deployments/{id} for the whole record). With dry run on (AIAPP_TUMBLEBUG_DRY_RUN), only the node look-up and the file placement are done, nothing is registered in Semaphore, and the finished record (status dry-run, with the rendered compose and the node addresses) is returned with 200.",
+                "description": "Deploy an inference service or an uploaded AI application onto nodes CB-Tumblebug already runs. This service does not create VMs.\n\ntype inference needs inference: modelId and artifactId from GET /models, and optionally runtimeId (a runtime profile from GET /runtimes the artifact lists; defaults to its first), gpu and args (extra runtime arguments appended after the ones the service sets and the catalog args of the artifact, runtimes[].args, which a repeated flag here overrides for vllm, such as [\"--max-model-len\",\"32768\"] for vllm; at most 32, each 1 to 256 characters without control characters, never --model, --port or --host; ollama and docker-model-runner refuse them). docker-model-runner runs its CUDA image (gpuImage of the profile) with gpu on and its CPU image otherwise; with gpu on the deployment succeeds only for a model that answers a chat completion or an embedding request, because one is sent to load the model before the GPU is checked. A docker-compose.yml is rendered from the artifact and the runtime profile (preview it with GET /models/{modelId}/artifacts/{artifactId}/compose). type app needs app: name and version (0 takes the latest) from GET /apps. Both take env, written to a .env file next to the deployed files; names match [A-Z_][A-Z0-9_]*, values hold no line break and no single quote.\n\nEach target is {kind: node, nsId, infraId, nodeId, sshUser}. The cloud, region, zone, address, SSH user and SSH key are read from the node in CB-Tumblebug (public IP, or private IP when there is none). sshUser is optional (1 to 32 characters matching [a-z_][a-z0-9_-]*) and replaces the SSH user CB-Tumblebug reports (nodeUserName) in the Semaphore inventory, while the key stays the one CB-Tumblebug holds. Without sshUser, before the playbooks of a node run, the service logs in to the node over SSH with that key (authentication only, no command, 10 seconds per attempt, at most 6 attempts) as the CB-Tumblebug user and keeps it when the node accepts it. CB-Tumblebug creates its login user cb-user with useradd -G sudo, which fails on images without a sudo group (RHEL, Rocky, AlmaLinux and Amazon Linux use wheel), and such a node has no cb-user, while the image default user accepts the same key. So when the node refuses the CB-Tumblebug user, the default users of the node image (from its osType: ec2-user for Amazon Linux, RHEL and SUSE, rocky, almalinux then ec2-user, centos, fedora, opc then ec2-user for Oracle Linux, admin for Debian, ubuntu; ec2-user, ubuntu and admin for an OS not recognized; never root) are tried in order and the first accepted is used, with a note naming both users. When every user is refused, or the node cannot be reached yet (still booting), the CB-Tumblebug user is kept and a note says so; install-docker then waits for the node as before. nodes[].sshUser and nodes[].steps[].sshUser record the user the playbooks ran as, and nodes[].sshUserSource where it came from (request, tumblebug or fallback). kind k8s is reserved and answered with 422. When gpu is omitted it is taken from the node spec (acceleratorType gpu); a spec that cannot be read means no GPU, and nodes[].notes says why.\n\nFor every node, in parallel up to a bound: the files are placed in \u003cAIAPP_STAGE_ROOT\u003e/\u003cid\u003e/\u003ccsp\u003e-\u003cnodeId\u003e/, then Semaphore runs, on a GPU node, install-gpu-driver (on Ubuntu, when no driver answers yet, it installs one from apt without DKMS where it can, so Secure Boot needs no MOK enrollment: NVIDIA with ubuntu-drivers install --gpgpu, or on an Azure NV-series node with an NVIDIA GPU (M60, NVads A10 v5) the GRID driver Microsoft publishes (a .run installer built with DKMS, so such a node needs Secure Boot off and fails with a message otherwise), AMD with the amdgpu module of the kernel and the firmware package of AMD's GPU repository plus amd-smi, and reboots the node once; the vendor is the PCI vendor of the display controller; other distributions are left as they are), then install-docker (with the NVIDIA Container Toolkit on a GPU node) and then compose-up (inference, which waits for the runtime health path from the node itself and, when the node uses the GPU, checks that the runtime runs on it: a vllm process in nvidia-smi, or an ollama log line of inference compute on CUDA or ROCm; the line found is kept in nodes[].gpuCheck) or copy-and-run (app, which runs the app script from the folder the files are copied to, then waits until every app port answers HTTP and fails the node when a container of the project restarted or exited with a non-zero code). On the node the files go to /opt/aiapp/\u003cwork key\u003e and run as compose project aiapp-\u003cwork key\u003e, where the work key is ms-\u003cruntimeId\u003e for an inference service and app-\u003cname\u003e for an app; nodes[].workKey and nodes[].nodeDir record them. Deploying the same work key to a node again replaces the previous deployment there. Of two deployments of a work key in progress at once, the one made later is what the node ends up with: when it reached the node first, the earlier one fails there without running anything. The SSH key is registered in Semaphore for the run only and deleted afterwards; it is never part of a record, a log or a response.\n\nOnce the playbooks of a node succeed, the ports the deployment serves (nodes[].ports: the runtime port of an inference service; for an app, app.ports or else the ports the app version was uploaded with) are opened over TCP inbound from 0.0.0.0/0 in every CB-Tumblebug security group the node lists (securityGroupIds). Ports a group already lets in are not sent again. nodes[].openedPorts lists, per group and port, whether the rule was added or already there. A port that cannot be opened does not fail the node: nodes[].portsError says why and a note points to it. AIAPP_DEPLOYMENT_OPEN_PORTS=false (true by default) turns port opening off; the ports are then only recorded, with a note. A dry run opens nothing; nodes[].ports still lists the ports it would open.\n\nThe request is checked against the catalogs first: a malformed request is 400, an unknown model, artifact, runtime or app is 404, and an artifact the runtime cannot run is 422. Every target node is then read from CB-Tumblebug: a node or infra CB-Tumblebug does not have is 404 naming the target nsId/infraId/nodeId, and CB-Tumblebug failing or not answering is 502. A refused request leaves no record. An accepted request answers 202 with the record in status pending; follow it with GET /deployments/{id}/progress until done is true (or GET /deployments/{id} for the whole record). With dry run on (AIAPP_TUMBLEBUG_DRY_RUN), only the node look-up and the file placement are done, nothing is registered in Semaphore, and the finished record (status dry-run, with the rendered compose and the node addresses) is returned with 200.",
                 "consumes": [
                     "application/json"
                 ],
@@ -779,7 +779,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Stop and remove the containers of a deployment on every node: Semaphore runs compose-down, which is docker compose -p aiapp-\u003cwork key\u003e down --remove-orphans, as the SSH user the node was deployed as (nodes[].sshUser, which is targets[].sshUser when the request gave it, or the image default user the deployment fell back to); no SSH login is tried again. Named volumes (for example model weights a runtime downloaded) and the node folder /opt/aiapp/\u003cwork key\u003e are kept, so that the next deployment of the work key finds them. A node without the project has nothing to take down and succeeds. The ports the deployment opened (nodes[].openedPorts) stay open in the CB-Tumblebug security groups, since other workloads may share them; close them in CB-Tumblebug when needed.\n\nOnly the latest deployment of a work key on a node is live there. A node where a later deployment of the same work key replaced this one is not touched, since stopping the project would stop the later deployment; it is marked removed and nodes[].notes names the later deployment. A node of a dry-run deployment, a node where the deployment never started its service (compose-up or copy-and-run never ran), and a node CB-Tumblebug no longer has are marked removed without running anything, each with a note.\n\nWhen some node needs compose-down, the answer is 202 with the record in status removing and nodes[].status removing; follow it with GET /deployments/{id} until it is removed (every node) or remove-failed (compose-down failed on some node; nodes[].error says why). DELETE again retries the nodes not removed yet. When no node needs compose-down, the finished record (status removed) is returned with 200. A deployment already removed is returned as it is with 200. With dry run on (AIAPP_TUMBLEBUG_DRY_RUN), nothing is sent to Semaphore: nodes that would be taken down keep their status and get a note, and the record is returned with 200. Every removal is archived (kind node-removal).",
+                "description": "Stop and remove the containers of a deployment on every node: Semaphore runs compose-down, which is docker compose -p aiapp-\u003cwork key\u003e down --remove-orphans, as the SSH user the node was deployed as (nodes[].sshUser, which is targets[].sshUser when the request gave it, or the image default user the deployment fell back to); no SSH login is tried again. Named volumes (for example model weights a runtime downloaded) and the node folder /opt/aiapp/\u003cwork key\u003e are kept, so that the next deployment of the work key finds them. A node without the project has nothing to take down and succeeds. The ports the deployment opened (nodes[].openedPorts) stay open in the CB-Tumblebug security groups, since other workloads may share them; close them in CB-Tumblebug when needed.\n\nOnly the latest deployment of a work key on a node is live there. A node where a later deployment of the same work key replaced this one is not touched, since stopping the project would stop the later deployment; it is marked removed and nodes[].notes names the later deployment. While a later deployment of the work key is still in progress on a node and has not started its service there, whether it will replace this one is not known, and the request is refused with 409. A node of a dry-run deployment, a node where the deployment never started its service (compose-up or copy-and-run never ran), and a node CB-Tumblebug no longer has are marked removed without running anything, each with a note.\n\nWhen some node needs compose-down, the answer is 202 with the record in status removing and nodes[].status removing; follow it with GET /deployments/{id} until it is removed (every node) or remove-failed (compose-down failed on some node; nodes[].error says why). DELETE again retries the nodes not removed yet. When no node needs compose-down, the finished record (status removed) is returned with 200. A deployment already removed is returned as it is with 200. With dry run on (AIAPP_TUMBLEBUG_DRY_RUN), nothing is sent to Semaphore: nodes that would be taken down keep their status and get a note, and the record is returned with 200. Every removal is archived (kind node-removal).",
                 "produces": [
                     "application/json"
                 ],
@@ -817,7 +817,7 @@
                         }
                     },
                     "409": {
-                        "description": "The deployment is still pending or deploying, or is being taken down",
+                        "description": "The deployment is still pending or deploying, or is being taken down, or a later deployment of its work key is in progress on a node",
                         "schema": {
                             "$ref": "#/definitions/model.SimpleMsg"
                         }
@@ -973,7 +973,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "List the addresses of what serves on the nodes now, derived from the deployment records of POST /deployments: one endpoint per node and work key (ms-\u003cruntimeId\u003e for an inference service, app-\u003cname\u003e for an app). Each filter is optional and matched exactly; all given filters must match. Endpoints are ordered by nsId, infraId, nodeId and workKey.\n\nOn a node, a work key is decided by the latest deployment of it there (by creation time) that is pending or deploying, that started its service (compose-up or copy-and-run ran), or that was taken down after starting it. It has an endpoint only when that deployment is running on the node. So a redeploy replaces the endpoint with the new deploymentId; DELETE /deployments/{id} removes it, and an older deployment of the same work key does not come back, since compose-down stopped the project they share; a later deployment that failed after it started its service leaves no endpoint, since the shared project was recreated and the older containers are gone; a later deployment that failed before that (for example in install-docker) leaves the older endpoint as it was; one still pending or deploying leaves none until it ends. Dry-run deployments never make an endpoint.\n\nEvery node with an endpoint is read from CB-Tumblebug on each call, once per node. nodeStatus is the node status CB-Tumblebug gives (Running, Suspended, Terminated, Failed, ...), unknown when CB-Tumblebug could not be read, or not-found when it no longer has the node; the endpoint is listed in every case. available is true only when the node is Running; only then are host and the URLs set, built from the current public IP of the node, or its private IP when it has none. A node that is not Running has no address, since its IP may change when it is resumed.\n\nAn inference endpoint carries runtimeId, modelId, artifactId, url (the OpenAI compatible API, http://\u003chost\u003e:\u003cport\u003e\u003capiBasePath\u003e) and healthUrl. An app endpoint carries name, version and urls, one http://\u003chost\u003e:\u003cport\u003e per port it serves. portsOpened is true when every served port was found or added in a CB-Tumblebug security group of the node; otherwise the URLs may not be reachable from outside, and portsError or notes say why.",
+                "description": "List the addresses of what serves on the nodes now, derived from the deployment records of POST /deployments: one endpoint per node and work key (ms-\u003cruntimeId\u003e for an inference service, app-\u003cname\u003e for an app). Each filter is optional and matched exactly; all given filters must match. Endpoints are ordered by nsId, infraId, nodeId and workKey.\n\nOn a node, a work key is decided by the latest deployment of it there (by creation time) that is pending or deploying, that started its service (compose-up or copy-and-run ran), or that was taken down after starting it. It has an endpoint only when that deployment is running on the node. So a redeploy replaces the endpoint with the new deploymentId; DELETE /deployments/{id} removes it, and an older deployment of the same work key does not come back, since compose-down stopped the project they share; a later deployment that failed after it started its service leaves no endpoint, since the shared project was recreated and the older containers are gone; a later deployment that failed before that (for example in install-docker) leaves the older endpoint as it was; one still pending or deploying leaves none until it ends. Dry-run deployments never make an endpoint.\n\nEvery node with an endpoint is read from CB-Tumblebug on each call, once per node. nodeStatus is the node status CB-Tumblebug gives (Running, Suspended, Terminated, Failed, ...), unknown when CB-Tumblebug could not be read or did not answer within 5 seconds for the node or 10 seconds for all of them, or not-found when it no longer has the node; the endpoint is listed in every case. available is true only when the node is Running; only then are host and the URLs set, built from the current public IP of the node, or its private IP when it has none. A node that is not Running has no address, since its IP may change when it is resumed.\n\nAn inference endpoint carries runtimeId, modelId, artifactId, url (the OpenAI compatible API, http://\u003chost\u003e:\u003cport\u003e\u003capiBasePath\u003e) and healthUrl. An app endpoint carries name, version and urls, one http://\u003chost\u003e:\u003cport\u003e per port it serves. portsOpened is true when every served port was found or added in a CB-Tumblebug security group of the node; otherwise the URLs may not be reachable from outside, and portsError or notes say why.",
                 "produces": [
                     "application/json"
                 ],
@@ -1246,6 +1246,18 @@
                     },
                     "404": {
                         "description": "Unknown workflow",
+                        "schema": {
+                            "$ref": "#/definitions/model.SimpleMsg"
+                        }
+                    },
+                    "413": {
+                        "description": "The body is over 64 KiB",
+                        "schema": {
+                            "$ref": "#/definitions/model.SimpleMsg"
+                        }
+                    },
+                    "415": {
+                        "description": "A body whose Content-Type is not application/json",
                         "schema": {
                             "$ref": "#/definitions/model.SimpleMsg"
                         }
@@ -1908,6 +1920,11 @@
                     "type": "string",
                     "example": "2026-11-04T03:00:12Z"
                 },
+                "incomplete": {
+                    "description": "Incomplete is why the last run read a part of the source only, such as\na login that failed or records the source did not give, and how many.\nWhat was read is in the catalog; what was not is counted in\ncounts.kept and not marked stale. Empty when everything was read.",
+                    "type": "string",
+                    "example": "the tags of 3 of 210 repositories could not be read: GET https://hub.docker.com/v2/namespaces/ai/repositories/qwen3/tags: 429 Too Many Requests"
+                },
                 "name": {
                     "description": "Name is the source, the origin its models are stored with.",
                     "type": "string",
@@ -2393,9 +2410,81 @@
                     "example": "docker compose up -d"
                 },
                 "version": {
-                    "description": "Version numbers the uploads of one name from 1, one higher than the\nhighest version present when it was uploaded.",
+                    "description": "Version numbers the uploads of one name from 1, one higher than the\nhighest version the name ever had. Deleting the application does not\nfree its numbers.",
                     "type": "integer",
                     "example": 1
+                }
+            }
+        },
+        "model.ApprovedApp": {
+            "type": "object",
+            "properties": {
+                "sha256": {
+                    "description": "SHA256 covers the script, the name and content of every file, and the\nports; see AppContentDigest.",
+                    "type": "string",
+                    "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+                }
+            }
+        },
+        "model.ApprovedContent": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "description": "App is set when the request deploys an application.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ApprovedApp"
+                        }
+                    ]
+                },
+                "inference": {
+                    "description": "Inference is set when the request deploys an inference service.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ApprovedInference"
+                        }
+                    ]
+                }
+            }
+        },
+        "model.ApprovedInference": {
+            "type": "object",
+            "properties": {
+                "embedding": {
+                    "description": "Embedding is true for a model served as an embedding model.",
+                    "type": "boolean",
+                    "example": false
+                },
+                "format": {
+                    "type": "string",
+                    "example": "hf"
+                },
+                "gpuImage": {
+                    "type": "string"
+                },
+                "image": {
+                    "description": "Image and GPUImage are the container images of the runtime.",
+                    "type": "string",
+                    "example": "vllm/vllm-openai:v0.32.0"
+                },
+                "ref": {
+                    "type": "string",
+                    "example": "Qwen/Qwen3-VL-8B-Instruct"
+                },
+                "runtimeArgs": {
+                    "description": "RuntimeArgs are the arguments the catalog gives the artifact on the\nruntime.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "--max-model-len",
+                        "32768"
+                    ]
+                },
+                "source": {
+                    "type": "string",
+                    "example": "huggingface"
                 }
             }
         },
@@ -3217,7 +3306,7 @@
                     "example": "tumblebug"
                 },
                 "stageDir": {
-                    "description": "StageDir is the folder the files were placed in on the shared stage\nvolume: \u003cAIAPP_STAGE_ROOT\u003e/\u003cdeployment id\u003e/\u003ccsp\u003e-\u003cnode id\u003e.",
+                    "description": "StageDir is the folder the files were placed in on the shared stage\nvolume: \u003cAIAPP_STAGE_ROOT\u003e/\u003cdeployment id\u003e/\u003ccsp\u003e-\u003cnode id\u003e. It is\nempty once that folder was removed, after the deployment was taken down\nor a later one of the same work key ended.",
                     "type": "string",
                     "example": "/var/lib/aiapp/stage/3f9b2c4e-8a51-4d27-9e0c-5b1f6a7d2e48/aws-vm1"
                 },
@@ -3268,7 +3357,7 @@
             "type": "object",
             "properties": {
                 "cleanupErrors": {
-                    "description": "CleanupErrors name the Semaphore key or inventory of this run that\ncould not be deleted. A key named here may still be stored in Semaphore.",
+                    "description": "CleanupErrors name the Semaphore key or inventory of this run that\ncould not be deleted. A key named here may still be stored in Semaphore;\nit is deleted at the next start of the service, which empties this.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -3629,6 +3718,14 @@
         "model.NodeDeploymentSubmission": {
             "type": "object",
             "properties": {
+                "content": {
+                    "description": "Content is what the names in the request stood for when it was approved.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ApprovedContent"
+                        }
+                    ]
+                },
                 "id": {
                     "type": "string"
                 },
@@ -3664,7 +3761,7 @@
             ],
             "properties": {
                 "apiKey": {
-                    "description": "APIKey is the key callers of a vllm service send as\n`Authorization: Bearer \u003capiKey\u003e` on /v1 paths; /health stays open. It\nis 16 to 128 characters of [A-Za-z0-9._~-]. Omitted, each node keeps\nthe key of its previous deployment of the same work key, or gets a\nnew random one. The key is given to vLLM as the VLLM_API_KEY\nenvironment variable and shown in the node results and on\nGET /endpoints. Runtime ollama has no key and refuses one.",
+                    "description": "APIKey is the key callers of a vllm service send as\n`Authorization: Bearer \u003capiKey\u003e`; only /health and /metrics are open\nwithout it. It is 16 to 128 characters of [A-Za-z0-9._~-]. Omitted, each node keeps\nthe key of its previous deployment of the same work key, or gets a\nnew random one. The key is given to vLLM as the VLLM_API_KEY\nenvironment variable and shown in the node results and on\nGET /endpoints. Runtime ollama has no key and refuses one.",
                     "type": "string",
                     "example": "3f1c9a7e5b2d4f6a8c0e1b3d5f7a9c2e"
                 },
@@ -4216,6 +4313,11 @@
                 },
                 "invalid": {
                     "description": "Invalid is how many fetched models were dropped because they do not\nvalidate or repeat an ID earlier in the same fetch.",
+                    "type": "integer",
+                    "example": 0
+                },
+                "kept": {
+                    "description": "Kept is how many entries of the origin were left as they were, neither\nupdated nor marked stale, because the run could not read them.",
                     "type": "integer",
                     "example": 0
                 },
