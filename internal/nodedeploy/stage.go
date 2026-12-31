@@ -30,13 +30,15 @@ const (
 	ManifestFile = ".aiapp-files"
 )
 
-// Stage files are read by Semaphore, which runs as another user (uid 1001 in
-// its image), so they are world readable. They hold no SSH key; the compose
-// file of a vllm service holds its API key, as it holds env values.
+// Stage files hold env values and the API key of a vllm service, so other
+// accounts of the host have no access to them. Semaphore reads them as another
+// user (uid 1001 in its image) through the group: it runs with the group of
+// this service (group_add in docker-compose.yml), or the stage root is set-GID
+// with a group of Semaphore, which the folders made under it take over.
 const (
-	stageDirPerm    = 0o755
-	stageFilePerm   = 0o644
-	stageScriptPerm = 0o755
+	stageDirPerm    = 0o750
+	stageFilePerm   = 0o640
+	stageScriptPerm = 0o750
 )
 
 // cspPattern is what a cloud name read from CB-Tumblebug may look like. It
@@ -62,17 +64,50 @@ func stageDir(root, deploymentID, csp, nodeID string) (string, error) {
 
 // makeStageDir creates dir and its deployment folder readable by Semaphore.
 func makeStageDir(root, dir string) error {
+	if !filepath.IsAbs(root) {
+		return fmt.Errorf("stage root %q is not an absolute path", root)
+	}
 	if err := os.MkdirAll(dir, stageDirPerm); err != nil {
 		return fmt.Errorf("failed to create stage folder %q: %w", dir, err)
 	}
 	// MkdirAll applies the umask; the folders between root and dir are made
 	// readable explicitly.
 	for p := dir; p != root && strings.HasPrefix(p, root); p = filepath.Dir(p) {
-		if err := os.Chmod(p, stageDirPerm); err != nil {
+		if err := setPerm(p, stageDirPerm); err != nil {
 			return fmt.Errorf("failed to open stage folder %q to Semaphore: %w", p, err)
 		}
 	}
 	return nil
+}
+
+// setPerm gives path the permission bits perm where they differ. A folder that
+// has them already is left alone: a chmod by a user outside its group takes the
+// set-GID bit off.
+func setPerm(path string, perm os.FileMode) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() == perm {
+		return nil
+	}
+	return os.Chmod(path, perm|info.Mode()&os.ModeSetgid)
+}
+
+// closeStageRoot takes the access of other accounts off the stage root, and
+// so off everything an earlier release left readable under it.
+func closeStageRoot(root string) error {
+	info, err := os.Stat(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSticky != 0 {
+		return fmt.Errorf("%q is a folder shared by every account, such as /tmp", root)
+	}
+	return setPerm(root, info.Mode().Perm()&^0o007)
 }
 
 // writeStageFile writes one file with perm, whatever the umask.
@@ -80,7 +115,7 @@ func writeStageFile(path string, content []byte, perm os.FileMode) error {
 	if err := os.WriteFile(path, content, perm); err != nil {
 		return fmt.Errorf("failed to write stage file %q: %w", path, err)
 	}
-	if err := os.Chmod(path, perm); err != nil {
+	if err := setPerm(path, perm); err != nil {
 		return fmt.Errorf("failed to set the mode of stage file %q: %w", path, err)
 	}
 	return nil
@@ -162,7 +197,7 @@ func copyFile(src, dst string, perm os.FileMode) (err error) {
 	if _, err := io.Copy(out, in); err != nil {
 		return fmt.Errorf("failed to write stage file %q: %w", dst, err)
 	}
-	if err := os.Chmod(dst, perm); err != nil {
+	if err := setPerm(dst, perm); err != nil {
 		return fmt.Errorf("failed to set the mode of stage file %q: %w", dst, err)
 	}
 	return nil

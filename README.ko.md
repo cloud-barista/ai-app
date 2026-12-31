@@ -155,6 +155,8 @@ compose 에 CB-Tumblebug 은 **들어 있지 않습니다.** 컨테이너는 이
 
 Docker 없이도 띄울 수 있습니다(`cp conf/template-setup.env conf/setup.env` 후 `make run-app`). 이때는 Semaphore 가
 `deploy/ansible` 과 AI-App 과 같은 stage 폴더(`AIAPP_STAGE_ROOT`)를 같은 절대경로로 봐야 합니다. compose 파일이 이것을 맞춰 줍니다.
+stage 에는 env 값과 API 키가 들어가므로 AI-App 은 자기 그룹에만 엽니다. Semaphore 를 그 그룹으로 띄웁니다(예: AI-App 을 내 계정으로 띄웠으면
+`docker run --group-add $(id -g) ...`). 안 그러면 모든 배포가 `Check that Semaphore can read the staged files` 에서 실패합니다.
 
 ## CB-Tumblebug 과 함께 쓰기
 
@@ -444,6 +446,10 @@ App = `ai-app-server`, Engine = `ai-automation-engine`, Rec = `mock-partner-reco
 | 런타임 이름을 쓰기 전 형식의 모델 카탈로그 파일 (`AIAPP_MODEL_STORE_FILE`, compose 에서는 `./container-volume/catalog/models.json`) | 기동 실패: `model catalog ... is in the format before runtimes` | 파일을 지움. 기본 모델 3개가 다시 들어옴. 직접 등록한 모델은 `runtimes[].runtimeId` 형식으로 다시 등록 |
 | `type: model-service` 배포 기록 | 목록에는 있지만 `?type=inference` 와 `GET /aiapp/endpoints` 에서 빠짐 | 같은 노드·런타임에 `type: inference` 로 다시 배포하면 옛 컨테이너를 바꿈 |
 | `version` 이 없는 배포 기록 파일 (`running` 이 진행 중, `succeeded` 가 완료이던 형식) | 읽을 때 `running` 은 `deploying`(그 뒤 `interrupted`), `succeeded` 는 `running` 으로 바뀜 | `?status=succeeded` 대신 `?status=running` 으로 거름 |
+
+2026-12-31 전 빌드에서 올라오고 `docker-compose.yml` 의 것이 아닌 별도 Semaphore 를 쓸 때: stage 폴더를 이제 모든 계정이 읽지는 못합니다.
+Semaphore 에 AI-App 의 그룹을 줍니다(위 실제 노드 배포 절). 노드의 `/opt/aiapp/<작업 키>` 에 있는 `.env` 와 `docker-compose.yml` 은 다음 배포부터
+root 만 읽습니다. 볼 때는 `sudo` 를 씁니다.
 
 ## 개발
 

@@ -170,11 +170,16 @@ func NewService(tb Tumblebug, runner Runner, models *modelcat.Store, apps *appst
 		opts.SSHProber = NewSSHProber(sshProbeTimeout)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{
+	s := &Service{
 		tb: tb, runner: runner, models: models, apps: apps, store: store, archive: archiveStore,
 		opts: opts, ctx: ctx, cancel: cancel,
 		nodeTimeout: endpointNodeTimeout, listTimeout: endpointListTimeout,
 	}
+	if err := closeStageRoot(opts.StageRoot); err != nil {
+		log.Warn().Err(err).Str("dir", opts.StageRoot).
+			Msg("Other accounts of the host may read the stage folder, which holds env values and API keys")
+	}
+	return s
 }
 
 // DryRun reports whether deployments stop after placing their files.
@@ -865,9 +870,6 @@ func (s *Service) decideGPU(ctx context.Context, req *model.NodeDeploymentReq, n
 // stage places the files of one node and returns the rendered compose file of
 // an inference service.
 func (s *Service) stage(ctx context.Context, id, dir string, target model.NodeDeployTarget, req *model.NodeDeploymentReq, p *plan, gpu bool, apiKey string) (string, error) {
-	if !filepath.IsAbs(s.opts.StageRoot) {
-		return "", fmt.Errorf("stage root %q is not an absolute path", s.opts.StageRoot)
-	}
 	if _, err := os.Stat(dir); err == nil {
 		return "", fmt.Errorf("stage folder %q already exists", dir)
 	}

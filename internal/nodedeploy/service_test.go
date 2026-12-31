@@ -435,8 +435,8 @@ func TestInferenceDeploymentSucceeds(t *testing.T) {
 	}
 	for _, p := range []string{wantDir, filepath.Join(wantDir, ComposeFile), filepath.Join(wantDir, EnvFile)} {
 		info, err := os.Stat(p)
-		if err != nil || info.Mode().Perm()&0o004 == 0 {
-			t.Errorf("%s mode = %v, %v; Semaphore runs as another user and must read it", p, info.Mode(), err)
+		if err != nil || info.Mode().Perm()&0o047 != 0o040 {
+			t.Errorf("%s mode = %v, %v; Semaphore reads it through the group, and no other account may", p, info.Mode(), err)
 		}
 	}
 

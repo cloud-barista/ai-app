@@ -338,6 +338,9 @@ services:
     image: semaphoreui/semaphore:v2.12.17
     container_name: aiapp-semaphore
     restart: on-failure:5
+    # The group of the AI-App image: it opens the stage folder, which holds env
+    # values and API keys, to its own group only.
+    group_add: ["10001"]
     # Its config and data folders have to belong to the Semaphore user before
     # it starts.
     depends_on:

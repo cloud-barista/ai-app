@@ -197,6 +197,11 @@ CB-Tumblebug 구조 그대로 받는다.
 
 AI-App 컨테이너와 Semaphore 컨테이너가 같은 볼륨을 같은 경로로 마운트한다. playbook 은 이 폴더를 노드로 복사한다.
 
+`.env` 와 compose 파일에는 비밀값이 들어가므로 폴더는 `0750`, 파일은 `0640` 이고 다른 계정은 못 읽는다. Semaphore 는 uid 가 달라서
+(이미지에서 1001) 그룹으로 읽는다. compose 구성은 Semaphore 에 AI-App 이미지의 그룹(10001)을 `group_add` 로 준다. compose 밖에서는
+띄우는 사람이 같은 일을 한다. AI-App 은 기동할 때 stage 최상위 폴더에서 다른 계정의 권한을 뺀다. 노드에서는 `.env` 와
+`docker-compose.yml` 이 `0600`(root) 이고, 나머지 파일은 컨테이너가 bind mount 로 읽을 수 있어 `0644` 로 둔다.
+
 ### 4.4 Semaphore 실행 (노드 하나 기준)
 
 ![배포 하나가 진행되는 순서](../figures/02-deploy-sequence.svg)

@@ -174,6 +174,8 @@ was opened with, so no address has to be configured.
 
 Running without Docker is also possible (`cp conf/template-setup.env conf/setup.env`, then `make run-app`), but then Semaphore
 must see `deploy/ansible` and the same stage directory (`AIAPP_STAGE_ROOT`) as AI-App. The compose file sets this up for you.
+The stage holds env values and API keys, so AI-App opens it to its own group only. Run Semaphore with that group, for example
+`docker run --group-add $(id -g) ...` when AI-App runs as you; without it every deployment fails at `Check that Semaphore can read the staged files`.
 
 ## Using it with CB-Tumblebug
 
@@ -468,6 +470,10 @@ From a build before 2026-11-03:
 | Model catalog file written before runtimes were named (`AIAPP_MODEL_STORE_FILE`, in compose `./container-volume/catalog/models.json`) | Startup fails: `model catalog ... is in the format before runtimes` | Delete the file; the 3 built-in models come back. Register your own models again with `runtimes[].runtimeId` |
 | Deployment records with `type: model-service` | Listed, but missing from `?type=inference` and `GET /aiapp/endpoints` | Deploy again with `type: inference` to the same node and runtime; it replaces the old containers |
 | Deployment record file without `version` (`running` meant in progress, `succeeded` meant done) | Converted on read: `running` to `deploying` (then `interrupted`), `succeeded` to `running` | Filter with `?status=running` instead of `?status=succeeded` |
+
+From a build before 2026-12-31, with a Semaphore of your own instead of the one in `docker-compose.yml`: the stage directory is no longer
+readable by every account. Give Semaphore the group of AI-App (see [Deploy to real nodes](#3-deploy-to-real-nodes)). On a node, `.env` and
+`docker-compose.yml` under `/opt/aiapp/<work key>` become readable by root only at the next deployment; use `sudo` to look at them.
 
 ## Development
 

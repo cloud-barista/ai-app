@@ -9,6 +9,11 @@
 # Files the previous deployment listed in its .aiapp-files and the new one does
 # not are removed. Anything else in the folder, such as data a container wrote
 # through a bind mount, is left, and so are docker volumes.
+#
+# .env and docker-compose.yml hold env values and API keys and are readable by
+# root only, which is who docker compose and the application script run as. The
+# other files keep being readable by everyone, since a container may read them
+# through a bind mount as a user of its own.
 - name: Check the placement variables
   ansible.builtin.assert:
     that:
@@ -16,6 +21,18 @@
       - node_dir is defined and node_dir is match('^/opt/aiapp/[a-z0-9][a-z0-9._-]*$')
     fail_msg: stage_dir and node_dir are required, and node_dir must be a folder right under /opt/aiapp
     quiet: true
+
+- name: Check that Semaphore can read the staged files
+  ansible.builtin.assert:
+    that: (stage_dir ~ '/.aiapp-files') is file
+    fail_msg: >-
+      Semaphore cannot read {{ stage_dir }}. AI-App opens its stage folder to its own group only: run Semaphore
+      with that group (group_add in docker-compose.yml, or docker run --group-add) and mount the folder at the same path
+    quiet: true
+
+- name: Read the list of the staged files
+  ansible.builtin.set_fact:
+    staged_files: "{{ lookup('ansible.builtin.file', stage_dir ~ '/.aiapp-files').splitlines() }}"
 
 - name: Create the work key folder
   ansible.builtin.file:
@@ -34,7 +51,7 @@
     stale_files: >-
       {{ ((previous_manifest.content | b64decode).splitlines()
           if previous_manifest.content is defined else [])
-         | difference(lookup('ansible.builtin.file', stage_dir ~ '/.aiapp-files').splitlines())
+         | difference(staged_files)
          | select('match', '^[A-Za-z0-9_][A-Za-z0-9._+-]*$|^\.(env|aiapp-run\.sh)$')
          | list }}
 
@@ -44,8 +61,22 @@
     state: absent
   loop: "{{ stale_files }}"
 
+# The copy puts a new file in place before it sets the mode, but keeps the mode
+# of one that is there.
+- name: Close the files that hold secrets before they are written
+  ansible.builtin.file:
+    path: "{{ node_dir }}/{{ item }}"
+    state: touch
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+  loop: "{{ staged_files | intersect(['.env', 'docker-compose.yml']) }}"
+
 - name: Copy the staged files
   ansible.builtin.copy:
-    src: "{{ stage_dir }}/"
-    dest: "{{ node_dir }}/"
-    mode: preserve
+    src: "{{ stage_dir }}/{{ item }}"
+    dest: "{{ node_dir }}/{{ item }}"
+    mode: >-
+      {{ '0600' if item in ['.env', 'docker-compose.yml']
+         else '0755' if item == '.aiapp-run.sh' else '0644' }}
+  loop: "{{ staged_files + ['.aiapp-files'] }}"
