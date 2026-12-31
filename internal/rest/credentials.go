@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/labstack/echo/v4"
+	"github.com/rs/zerolog/log"
 
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
 	"github.com/ish-hcc/ai-agent-proto/internal/openbao"
@@ -44,14 +45,16 @@ func (h *Handler) noSecrets(c echo.Context) error {
 }
 
 // secretStoreFailure maps a failure of the secret store to a status and a
-// message. The messages are the store's own and carry no secret.
+// message. The message says what is wrong in general; the error itself, which
+// may name the address of OpenBao or a path of the host, goes to the log only.
 func secretStoreFailure(c echo.Context, err error) error {
-	switch {
-	case errors.Is(err, openbao.ErrUnavailable), errors.Is(err, openbao.ErrSealed),
-		errors.Is(err, openbao.ErrDenied), errors.Is(err, openbao.ErrForeign), errors.Is(err, openbao.ErrClosed):
-		return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: err.Error()})
+	log.Warn().Err(err).Str("method", c.Request().Method).Str("route", c.Path()).Msg("OpenBao failed a credential request")
+	for _, reason := range []error{openbao.ErrUnavailable, openbao.ErrSealed, openbao.ErrDenied, openbao.ErrForeign, openbao.ErrClosed} {
+		if errors.Is(err, reason) {
+			return c.JSON(http.StatusServiceUnavailable, model.SimpleMsg{Message: reason.Error()})
+		}
 	}
-	return c.JSON(http.StatusBadGateway, model.SimpleMsg{Message: "OpenBao failed: " + err.Error()})
+	return c.JSON(http.StatusBadGateway, model.SimpleMsg{Message: "OpenBao failed; see the server log"})
 }
 
 // RestPutDockerHubCredential godoc
