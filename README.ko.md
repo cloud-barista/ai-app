@@ -221,7 +221,7 @@ API 는 두 층이고 부르는 쪽이 다릅니다.
 | 층 | 주소 | 인증 |
 |---|---|---|
 | 관리 API | `http://<AI-App 호스트>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (준비 상태, 콘솔, Swagger 는 열려 있음) |
-| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환) | vLLM: `/v1/*` 에 `Authorization: Bearer <apiKey>` (없으면 401, `/health` 는 열림). 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama: 없음 (API 키 기능이 없음) |
+| 추론 서비스 | vLLM `http://<노드>:8000/v1`, Ollama `http://<노드>:11434` (`/v1` 아래 OpenAI 호환), Docker Model Runner `http://<노드>:12434/engines/v1` | vLLM: `/v1/*` 에 `Authorization: Bearer <apiKey>` (없으면 401, `/health` 는 열림). 키는 배포마다 `inference.apiKey` 로 주거나 AI-App 이 만들고, 다시 배포해도 유지되며, `GET /aiapp/endpoints` 에서 읽음. Ollama, Docker Model Runner: 없음 (API 키 기능이 없음). Docker Model Runner 는 같은 포트로 관리 API 도 열려, 닿는 누구나 모델을 받게 하거나(`POST /models/create`) 지울 수 있음 |
 | 응용 | `http://<노드>:<포트>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | 응용 자체 로그인 |
 
 ## API

@@ -241,7 +241,7 @@ Two API layers, two kinds of callers:
 | Layer | Address | Auth |
 |---|---|---|
 | Management API | `http://<ai-app-host>:8090/aiapp/...` | `Authorization: Bearer <AIAPP_AUTH_TOKEN>` (readiness, console and Swagger are open) |
-| Inference service | vLLM `http://<node>:8000/v1`, Ollama `http://<node>:11434` (OpenAI compatible under `/v1`) | vLLM: `Authorization: Bearer <apiKey>` on `/v1/*` (401 without it; `/health` is open). The key is per deployment, given as `inference.apiKey` or generated, kept on redeploy, and read from `GET /aiapp/endpoints`. Ollama: none, it has no API key support |
+| Inference service | vLLM `http://<node>:8000/v1`, Ollama `http://<node>:11434` (OpenAI compatible under `/v1`), Docker Model Runner `http://<node>:12434/engines/v1` | vLLM: `Authorization: Bearer <apiKey>` on `/v1/*` (401 without it; `/health` is open). The key is per deployment, given as `inference.apiKey` or generated, kept on redeploy, and read from `GET /aiapp/endpoints`. Ollama and Docker Model Runner: none, they have no API key support. The port of Docker Model Runner also serves its management API, so whoever reaches it can pull (`POST /models/create`) and delete models |
 | Application | `http://<node>:<port>` (Dify `80`, Open WebUI `3000`, Langflow `7860`) | the application's own login |
 
 ## API
