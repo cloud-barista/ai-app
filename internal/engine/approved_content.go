@@ -169,7 +169,7 @@ func requireApproved(what string, approved *model.ApprovedContent, named bool, n
 		return nil
 	}
 	if approved == nil {
-		return fmt.Errorf("%s was approved before its content was recorded: take the deployment down and stage it again "+
+		return fmt.Errorf("%s was approved before its content was recorded: take its deployment down, if there is one, and stage it again "+
 			"under a new correlationId, or approve another version", what)
 	}
 	if changed := approved.Changed(now); changed != "" {

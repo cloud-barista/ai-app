@@ -38,7 +38,8 @@ type App struct {
 // the script it runs.
 type AppVersion struct {
 	// Version numbers the uploads of one name from 1, one higher than the
-	// highest version present when it was uploaded.
+	// highest version the name ever had. Deleting the application does not
+	// free its numbers.
 	Version int `json:"version" example:"1"`
 	// Script is the shell script run on the node from the folder the files
 	// are copied to. At most 64 KiB.
