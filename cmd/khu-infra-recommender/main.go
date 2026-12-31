@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/ish-hcc/ai-agent-proto/internal/browserguard"
 	"github.com/ish-hcc/ai-agent-proto/internal/config"
 	"github.com/ish-hcc/ai-agent-proto/internal/infrarec"
 	"github.com/ish-hcc/ai-agent-proto/internal/tumblebug"
@@ -35,10 +36,13 @@ func run() error {
 	if address == "" {
 		address = "127.0.0.1:8094"
 	}
+	guard := browserguard.New(browserguard.Options{
+		Token: cfg.Auth.Token, TokenEnv: "AIAPP_AUTH_TOKEN", AllowedHosts: cfg.Server.AllowedHosts,
+	})
 	recommender := infrarec.New(tumblebug.NewClient(cfg.Tumblebug), cfg.Tumblebug)
 	server := &http.Server{
 		Addr:              address,
-		Handler:           infrarec.NewHandler(recommender, cfg.Auth.Token),
+		Handler:           guard.Handler(infrarec.NewHandler(recommender, cfg.Auth.Token)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

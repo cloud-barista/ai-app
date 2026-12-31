@@ -52,6 +52,7 @@ const (
 	envEngineToken      = "AIAPP_MOCK_NL_ENGINE_TOKEN"
 	envAppToken         = "AIAPP_APP_TOKEN"
 	envAuthToken        = "AIAPP_AUTH_TOKEN"
+	envAllowedHosts     = "AIAPP_ALLOWED_HOSTS"
 	envArchiveDir       = "AIAPP_MOCK_NL_ARCHIVE_DIR"
 	envMaxSteps         = "AIAPP_MOCK_NL_MAX_STEPS"
 	envRegistryToken    = "AIAPP_MOCK_NL_REGISTRY_TOKEN"
@@ -71,6 +72,7 @@ type settings struct {
 	engineMCPURL  string
 	engineToken   string
 	authToken     string
+	allowedHosts  []string
 	archiveDir    string
 	maxSteps      int
 	registryURL   string
@@ -118,7 +120,7 @@ func main() {
 	}
 	cancelProbe()
 
-	handler, e := nlagent.NewHandler(service, agentCard, s.authToken)
+	handler, e := nlagent.NewHandler(service, agentCard, s.authToken, s.allowedHosts)
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", s.port),
 		Handler:           e,
@@ -181,6 +183,9 @@ func loadSettings() (*settings, error) {
 	}
 
 	var err error
+	if s.allowedHosts, err = config.ParseAllowedHosts(os.Getenv(envAllowedHosts)); err != nil {
+		return nil, err
+	}
 	if s.port, err = intEnv(envPort, defaultPort); err != nil {
 		return nil, err
 	}

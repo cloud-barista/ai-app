@@ -73,7 +73,8 @@ type ServerConfig struct {
 	Port int
 	// AllowedHosts are the names, beside those no other site can have, this
 	// process answers to while authentication is off (AIAPP_ALLOWED_HOSTS, a
-	// comma separated list). The engine reads them too.
+	// comma separated list). The engine and the partner services read them
+	// too.
 	AllowedHosts []string
 }
 
@@ -387,10 +388,15 @@ func Load() (*Config, error) {
 		}
 	}
 
+	allowedHosts, err := ParseAllowedHosts(v.GetString("allowed_hosts"))
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
 		Server: ServerConfig{
 			Port:         v.GetInt("server.port"),
-			AllowedHosts: splitList(strings.ToLower(v.GetString("allowed_hosts"))),
+			AllowedHosts: allowedHosts,
 		},
 		Tumblebug: TumblebugConfig{
 			BaseURL:          strings.TrimRight(v.GetString("tumblebug.base_url"), "/"),
@@ -486,12 +492,6 @@ func (c *Config) validate() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port: %d", c.Server.Port)
 	}
-	for _, name := range c.Server.AllowedHosts {
-		if !hostNamePattern.MatchString(name) {
-			return fmt.Errorf("%s_ALLOWED_HOSTS must be a comma separated list of host names "+
-				"without scheme, port, path or wildcard, got %q", envPrefix, name)
-		}
-	}
 	if c.Tumblebug.BaseURL == "" {
 		return fmt.Errorf("%s_TUMBLEBUG_BASE_URL must not be set to an empty value", envPrefix)
 	}
@@ -586,6 +586,19 @@ func (s CatalogSyncConfig) validate() error {
 		}
 	}
 	return nil
+}
+
+// ParseAllowedHosts reads the value of AIAPP_ALLOWED_HOSTS into names in lower
+// case.
+func ParseAllowedHosts(raw string) ([]string, error) {
+	names := splitList(strings.ToLower(raw))
+	for _, name := range names {
+		if !hostNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("%s_ALLOWED_HOSTS must be a comma separated list of host names "+
+				"without scheme, port, path or wildcard, got %q", envPrefix, name)
+		}
+	}
+	return names, nil
 }
 
 // splitList splits a comma separated list, trimming each entry and dropping

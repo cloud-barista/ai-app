@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/labstack/echo/v4"
+
 	"github.com/ish-hcc/ai-agent-proto/internal/archive"
 	"github.com/ish-hcc/ai-agent-proto/internal/engine"
 	"github.com/ish-hcc/ai-agent-proto/internal/mcpclient"
@@ -110,7 +112,7 @@ func newMock(t *testing.T) (*httptest.Server, *fakeLLM, *[]string) {
 		t.Fatalf("archive: %v", err)
 	}
 	service := agent.NewService(llm.NewClient(llmCfg), client, runs, 5)
-	handler, e := NewHandler(service, card.New(client, llmCfg, nil), testToken)
+	handler, e := NewHandler(service, card.New(client, llmCfg, nil), testToken, nil)
 	handler.MarkReady()
 	srv := httptest.NewServer(e)
 	t.Cleanup(srv.Close)
@@ -217,7 +219,7 @@ func TestEngineDownReports503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("archive: %v", err)
 	}
-	_, e := NewHandler(agent.NewService(llm.NewClient(llmCfg), client, runs, 1), card.New(client, llmCfg, nil), "")
+	_, e := NewHandler(agent.NewService(llm.NewClient(llmCfg), client, runs, 1), card.New(client, llmCfg, nil), "", nil)
 	srv := httptest.NewServer(e)
 	defer srv.Close()
 
@@ -225,5 +227,47 @@ func TestEngineDownReports503(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "tool server") ||
 		!strings.Contains(string(body), agent.Marker) {
 		t.Errorf("engine down = %d: %s", resp.StatusCode, body)
+	}
+}
+
+// newOpenMock is a mock without a token and without a planning model.
+func newOpenMock(t *testing.T, allowedHosts ...string) *echo.Echo {
+	t.Helper()
+	llmCfg := llm.Config{BaseURL: "http://127.0.0.1:1", Model: "m", MaxTokens: 1}
+	client := mcpclient.NewNamed("test", "http://127.0.0.1:1/aiapp/engine/mcp", "")
+	runs, err := archive.NewLog[agent.Run](t.TempDir())
+	if err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	handler, e := NewHandler(agent.NewService(llm.NewClient(llmCfg), client, runs, 1), card.New(client, llmCfg, nil), "", allowedHosts)
+	handler.MarkReady()
+	return e
+}
+
+func TestOtherSitesAreRefusedWithoutAToken(t *testing.T) {
+	e := newOpenMock(t, "nl.example.com")
+	for _, tc := range []struct {
+		method, path, host, origin string
+		want                       int
+	}{
+		{http.MethodGet, "/runs", "127.0.0.1:8093", "", http.StatusOK},
+		{http.MethodGet, "/runs", "mock-partner-nl-agent:8093", "", http.StatusOK},
+		{http.MethodGet, "/runs", "nl.example.com", "", http.StatusOK},
+		{http.MethodGet, "/readyz", "evil.example", "", http.StatusOK},
+		{http.MethodPost, "/ns/default/intents", "localhost:8093", "", http.StatusServiceUnavailable},
+		{http.MethodGet, "/runs", "evil.example", "", http.StatusForbidden},
+		{http.MethodPost, "/ns/default/intents", "localhost:8093", "http://evil.example", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(tc.method, Prefix+tc.path, strings.NewReader(`{"intent":"x"}`))
+		req.Host = tc.host
+		req.Header.Set("Content-Type", "application/json")
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s host %q origin %q = %d %s, want %d", tc.method, tc.path, tc.host, tc.origin, rec.Code, rec.Body.String(), tc.want)
+		}
 	}
 }
