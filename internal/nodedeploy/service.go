@@ -182,6 +182,7 @@ func NewService(tb Tumblebug, runner Runner, models *modelcat.Store, apps *appst
 			Msg("Other accounts of the host may read the stage folder, which holds env values and API keys")
 	}
 	s.cleanStages()
+	s.cleanLeftovers()
 	return s
 }
 
@@ -663,7 +664,7 @@ func (s *Service) deployNode(ctx context.Context, id string, idx int, req *model
 	}
 
 	base := semaphore.RunSpec{
-		Name: shortID(id) + "-" + access.CSP + "-" + target.NodeID,
+		Name: runName(id, "", access.CSP, target.NodeID),
 		Host: access.Host, Port: access.Port, User: sshUser, PrivateKey: access.PrivateKey,
 	}
 	var steps []semaphore.RunSpec

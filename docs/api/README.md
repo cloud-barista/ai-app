@@ -307,7 +307,7 @@ CB-Tumblebug 0.13.8 은 없는 노드와 없는 인프라에 `404` 가 아니라
 | `failed` | 모든 노드 실패 | `nodes[].error`, `GET .../logs` |
 | `partial` | 일부 노드만 `running`, 나머지는 실패 | 실패한 노드만 다시 배포 |
 | `dry-run` | 파일 배치까지만 함 | 실제 배포는 AI-App 운영자가 dry-run 을 꺼야 함 |
-| `interrupted` | 진행 중에 AI-App 이 멈췄거나 재기동됨. 노드가 어떻게 됐는지 모름 | 다시 배포 |
+| `interrupted` | 진행 중에 AI-App 이 멈췄거나 재기동됨. 노드가 어떻게 됐는지 모름. AI-App 이 강제로 끝났거나 Semaphore 가 먼저 꺼져 정리하지 못했으면(`nodes[].steps[].cleanupErrors`), 다시 뜰 때 그 Semaphore 작업을 멈추고 SSH 키를 지운 뒤 `nodes[].notes` 에 적음. 그동안(2분까지) 그 노드의 같은 런타임·응용 배포는 `waiting-node-lock` 으로 기다림 | 다시 배포 |
 | `removing` | `DELETE` 를 받아 노드에서 내리는 중 | 계속 읽음 |
 | `removed` | 모든 노드에서 내림 | 끝 |
 | `remove-failed` | 일부 노드에서 내리기 실패 | `nodes[].error` 를 보고 `DELETE` 를 다시 부르면 남은 노드만 다시 시도 |

@@ -626,7 +626,8 @@ type NodeDeployStep struct {
 	// GET /deployments/{id}/logs and left out of the deployment record.
 	Output []string `json:"output,omitempty"`
 	// CleanupErrors name the Semaphore key or inventory of this run that
-	// could not be deleted. A key named here may still be stored in Semaphore.
+	// could not be deleted. A key named here may still be stored in Semaphore;
+	// it is deleted at the next start of the service, which empties this.
 	CleanupErrors []string `json:"cleanupErrors,omitempty"`
 	// Error is why the run could not be registered, started or followed.
 	Error      string     `json:"error,omitempty"`

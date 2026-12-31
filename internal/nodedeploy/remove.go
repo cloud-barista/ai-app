@@ -381,7 +381,7 @@ func (s *Service) removeNode(ctx context.Context, id string, idx int, place plac
 
 	sshUser := firstNonEmpty(d.Nodes[idx].SSHUser, target.SSHUser, access.User)
 	spec := withPlaybook(semaphore.RunSpec{
-		Name: shortID(id) + "-down-" + access.CSP + "-" + target.NodeID,
+		Name: runName(id, PlaybookComposeDown, access.CSP, target.NodeID),
 		Host: access.Host, Port: access.Port, User: sshUser, PrivateKey: access.PrivateKey,
 	}, PlaybookComposeDown, map[string]any{
 		"deployment_id": id, "work_key": place.WorkKey, "node_dir": place.NodeDir, "compose_project": place.Project,
