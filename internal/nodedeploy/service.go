@@ -688,6 +688,15 @@ func (s *Service) deployNode(ctx context.Context, id string, idx int, req *model
 		fail(errors.New("the placement changed after the deployment was approved"))
 		return
 	}
+	// Deployments take the lock in the order they get here, not the order they
+	// were made in. The latest one made decides what the node serves, here and
+	// in Endpoints and Remove, so one that comes late leaves the node alone.
+	if d, ok := s.store.Get(id); ok {
+		if later := s.laterOn(d, target, p.place.WorkKey, tookWorkKey); later != "" {
+			fail(fmt.Errorf("deployment %s of the same work key, made after this one, already ran on the node; nothing was run", later))
+			return
+		}
+	}
 	for _, spec := range steps {
 		if err := s.runStep(ctx, id, idx, spec); err != nil {
 			fail(err)

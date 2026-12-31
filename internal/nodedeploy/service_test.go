@@ -1214,6 +1214,12 @@ func TestSamePlacementOfANodeRunsOneDeploymentAtATime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The second is made once the first holds the node; one that got there
+	// before the first would keep it from running at all.
+	deadline := time.Now().Add(2 * time.Second)
+	for f.runner.count() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	second, err := f.svc.Create(context.Background(), modelReq("vm1"))
 	if err != nil {
 		t.Fatal(err)
@@ -1221,10 +1227,6 @@ func TestSamePlacementOfANodeRunsOneDeploymentAtATime(t *testing.T) {
 	// Each deployment runs install-gpu-driver, install-docker and compose-up
 	// (vm1 has a GPU spec). While the runner
 	// holds every run, only one deployment may have started its steps.
-	deadline := time.Now().Add(2 * time.Second)
-	for f.runner.count() < 1 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
 	time.Sleep(50 * time.Millisecond)
 	if n := f.runner.count(); n != 1 {
 		t.Errorf("%d runs started while the first deployment holds the node, want 1", n)
