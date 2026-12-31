@@ -35,8 +35,9 @@ func TestHuggingFaceFetch(t *testing.T) {
 	})
 	src := &HuggingFace{BaseURL: fs.URL}
 	models, err := src.Fetch(context.Background(), opts(fs, 7))
-	if err != nil {
-		t.Fatal(err)
+	if inc := incompleteOf(t, err); inc.Gaps.Truncated || len(inc.Gaps.Unread) != 0 || len(inc.Gaps.Unsized) != 5 ||
+		!strings.Contains(inc.Reason, "5 of 7 repositories") {
+		t.Errorf("incomplete = %+v, want the 5 repositories without a recorded file list unsized", inc)
 	}
 	mustValid(t, model.OriginHuggingFace, models)
 	if len(models) != 8 {
@@ -147,7 +148,7 @@ func TestHuggingFaceRuntimeRule(t *testing.T) {
 
 	models, err := (&HuggingFace{BaseURL: srv.URL}).Fetch(context.Background(), catalogsync.Options{Limit: 5, Client: srv.Client()})
 	// The listing of one tag is empty: the rest is still returned.
-	if inc := incompleteOf(t, err); !inc.Gaps.Truncated || inc.Reason != "the listing of feature-extraction was empty" {
+	if inc := incompleteOf(t, err); !inc.Gaps.Truncated || !strings.Contains(inc.Reason, "the listing of feature-extraction was empty") {
 		t.Errorf("incomplete = %+v", inc)
 	}
 	mustValid(t, model.OriginHuggingFace, models)
@@ -218,8 +219,8 @@ func TestHuggingFaceFileListSize(t *testing.T) {
 	}))
 	defer srv.Close()
 	models, err := (&HuggingFace{BaseURL: srv.URL}).Fetch(context.Background(), catalogsync.Options{Limit: 2, Client: srv.Client()})
-	if err != nil {
-		t.Fatal(err)
+	if inc := incompleteOf(t, err); !slices.Equal(inc.Gaps.Unsized, []string{"hf-acme--broken"}) || inc.Gaps.Truncated {
+		t.Errorf("incomplete = %+v, want acme/broken unsized", inc)
 	}
 	got := byID(models)
 	if s := got["hf-acme--sized"].Artifacts[0].SizeGiB; s != 1.5 {

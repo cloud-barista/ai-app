@@ -307,6 +307,9 @@ type Gaps struct {
 	// could not be read in full. The entry of such a model is left as it was;
 	// one that was read in part is added only when it has no entry yet.
 	Unread []string
+	// Unsized holds the ID of every fetched model whose download size could
+	// not be read. The size its entry records for an artifact is kept.
+	Unsized []string
 }
 
 // syncOrigin reports whether origin is one the catalog sync collects from.
@@ -377,6 +380,9 @@ func (s *Store) ApplySync(ctx context.Context, origin string, models []model.Mod
 			continue
 		default:
 			keepVerified(&m, &previous)
+			if slices.Contains(gaps.Unsized, m.ID) {
+				keepSizes(&m, &previous)
+			}
 			counts.Updated++
 		}
 		next[m.ID] = m
@@ -467,6 +473,17 @@ func keepVerified(m, previous *model.Model) {
 					break
 				}
 			}
+		}
+	}
+}
+
+// keepSizes copies onto m the size previous records for the same artifact of
+// the same ref, where m has none.
+func keepSizes(m, previous *model.Model) {
+	for i := range m.Artifacts {
+		a := &m.Artifacts[i]
+		if old, ok := previous.Artifact(a.ID); ok && a.SizeGiB == 0 && old.Ref == a.Ref {
+			a.SizeGiB = old.SizeGiB
 		}
 	}
 }

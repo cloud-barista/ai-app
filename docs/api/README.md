@@ -510,7 +510,8 @@ AI-App 은 기동할 때 한 번, 그 뒤 하루마다(설정 `AIAPP_CATALOG_SYN
 | `kaggle` | 꺼짐 | Kaggle 모델 | 한 줄 설명(`subtitle`), 프레임워크별 변형 | 없음 |
 
 - 런타임이 없는 아티팩트는 목록에는 나오지만(`deployable: false`), 배포하면 `422` 입니다. 지금 런타임(vLLM, Ollama, Docker Model Runner)이 그 형식을 읽지 못합니다.
-- Hugging Face 크기는 모델마다 파일 목록을 한 번 더 읽어 구합니다. 그 요청이 실패하면 크기는 비워 둡니다.
+- Hugging Face 크기는 모델마다 파일 목록을 한 번 더 읽어 구합니다. 그 요청이 실패하면 전에 읽은 크기를 그대로 두고, 없으면
+  비워 둡니다. 실패한 수는 `sources[].incomplete` 에 남습니다.
 - **설정에서 뺀 출처의 모델은 수집이 끝날 때 지웁니다.** 지운 수는 `GET /aiapp/catalog/sync` 의 `removed` 에 출처별로 남습니다.
   `seed`, `manual` 모델은 지우지 않고, 설정에 있는 출처는 그 회차에 닿지 않거나 실패해도 모델을 그대로 둡니다.
 - **사람이 등록한 모델(`manual`)과 기본 모델(`seed`)은 수집이 건드리지 않습니다.** 수집한 모델을 `POST /aiapp/models` 로 고치면 그 모델은 `manual` 이 됩니다.

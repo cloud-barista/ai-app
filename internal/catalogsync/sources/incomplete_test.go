@@ -184,3 +184,41 @@ func TestOllamaFailuresStaleNothingTheyHid(t *testing.T) {
 		t.Errorf("page with no model: stale = %q, error %q; want none stale and an error", s, got.Error)
 	}
 }
+
+func TestHuggingFaceKeepsAKnownSizeWhenItsFileListFails(t *testing.T) {
+	size := "1073741824"
+	fs := newFaultyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/models" {
+			fmt.Fprint(w, `[{"id":"acme/sized","safetensors":{"parameters":{"BF16":5},"total":5}}]`)
+			return
+		}
+		fmt.Fprintf(w, `{"siblings":[{"rfilename":"model.safetensors","size":%s}]}`, size)
+	})
+	store, _, _ := modelcat.Open("")
+	src := &HuggingFace{BaseURL: fs.URL}
+	sizeNow := func() float64 {
+		m, err := store.Get(context.Background(), "hf-acme--sized")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Artifacts[0].SizeGiB
+	}
+	syncOnce(t, store, src, fs.Client(), 10)
+	if got := sizeNow(); got != 1 {
+		t.Fatalf("size = %v GiB, want 1", got)
+	}
+
+	fs.fail(map[string]int{"blobs=true": 503})
+	got := syncOnce(t, store, src, fs.Client(), 10)
+	if s := sizeNow(); s != 1 || got.Counts.Updated != 1 {
+		t.Errorf("file list 503: size = %v GiB, result %+v; want the known size kept and the rest updated", s, got)
+	}
+
+	// A file list that is read and holds nothing does change the size.
+	fs.fail(nil)
+	size = "0"
+	syncOnce(t, store, src, fs.Client(), 10)
+	if got := sizeNow(); got != 0 {
+		t.Errorf("file list with nothing in it: size = %v GiB, want 0", got)
+	}
+}
