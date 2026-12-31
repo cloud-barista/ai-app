@@ -2,6 +2,9 @@ package sources
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -48,8 +51,12 @@ func TestDockerModelRunnerFetch(t *testing.T) {
 	var arts []art
 	for _, a := range smol.Artifacts {
 		arts = append(arts, art{a.ID, a.Ref, a.Format, a.Precision})
-		if a.Source != "docker-model-runner" || len(a.Runtimes) != 0 || a.SizeGiB <= 0 {
+		if a.Source != "docker-model-runner" || a.SizeGiB <= 0 {
 			t.Errorf("artifact %+v", a)
+		}
+		// Only a GGUF tag runs on the docker-model-runner profile.
+		if runs := a.SupportsRuntime(model.RuntimeDockerModelRunner); runs != (a.Format == "gguf") || len(a.Runtimes) > 1 {
+			t.Errorf("artifact %s (%s) runtimes = %+v", a.ID, a.Format, a.Runtimes)
 		}
 	}
 	// "latest" and "360m" name no format and are skipped. 360M-Q4_K_M and
@@ -149,6 +156,44 @@ func TestDockerModelRunnerLimitAndPaging(t *testing.T) {
 	}
 }
 
+// Logged in, Docker Hub gives every page, so a page that fails is not the
+// end of the listing: the fetch fails rather than return the part it read,
+// which the catalog would take for the whole and mark the rest stale.
+func TestDockerModelRunnerLoggedInFailsWhenALaterPageFails(t *testing.T) {
+	username, secret, bearer := "someone", "s-"+rand.Text(), "b-"+rand.Text()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v2/auth/token":
+			fmt.Fprintf(w, `{"access_token":%q}`, bearer)
+		case r.URL.Path == "/v2/namespaces/ai/repositories" && r.URL.Query().Get("page") == "1":
+			fmt.Fprint(w, `{"next":"x","results":[{"name":"a"},{"name":"b"}]}`)
+		case r.URL.Path == "/v2/namespaces/ai/repositories":
+			http.Error(w, "boom", http.StatusBadGateway)
+		default:
+			fmt.Fprint(w, `{"results":[{"name":"1B-Q4_K_M","full_size":1073741824}]}`)
+		}
+	}))
+	defer srv.Close()
+	opt := catalogsync.Options{Limit: 10, Client: srv.Client()}
+
+	loggedIn := &DockerModelRunner{HubURL: srv.URL, Credentials: func(context.Context) (string, string, error) {
+		return username, secret, nil
+	}}
+	models, err := loggedIn.Fetch(context.Background(), opt)
+	if err == nil || !strings.Contains(err.Error(), "page 2") {
+		t.Errorf("logged in, page 2 failing: %d models, err %v; want an error that names page 2", len(models), err)
+	}
+	if len(models) != 0 {
+		t.Errorf("logged in, page 2 failing: %d models returned with the error, want none", len(models))
+	}
+
+	// Anonymous, the same answer is how Docker Hub ends the listing.
+	models, err = (&DockerModelRunner{HubURL: srv.URL}).Fetch(context.Background(), opt)
+	if err != nil || len(models) != 2 {
+		t.Errorf("anonymous, page 2 failing: %d models, err %v; want the 2 of page 1 and no error", len(models), err)
+	}
+}
+
 func TestDockerModelRunnerListingError(t *testing.T) {
 	fs := newFixtureServer(t, func(r *http.Request) (string, int) { return "", http.StatusForbidden })
 	if _, err := (&DockerModelRunner{HubURL: fs.URL}).Fetch(context.Background(), opts(fs, 3)); err == nil {
@@ -174,5 +219,101 @@ func TestDMRTagFormat(t *testing.T) {
 		if f != c.format || p != c.precision {
 			t.Errorf("%s:%s = %q %q, want %q %q", c.repo, c.tag, f, p, c.format, c.precision)
 		}
+	}
+}
+
+// hubWithLogin stands in for Docker Hub: it gives a bearer token to one
+// account and, like Docker Hub, lists the second page of repositories only
+// to a caller that sends it. It returns how many logins it saw.
+func hubWithLogin(t *testing.T, username, secret, bearer string) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	logins := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authed := r.Header.Get("Authorization") == "Bearer "+bearer
+		switch {
+		case r.URL.Path == "/v2/auth/token":
+			mu.Lock()
+			logins++
+			mu.Unlock()
+			var in struct{ Identifier, Secret string }
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&in) != nil ||
+				in.Identifier != username || in.Secret != secret {
+				http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"access_token":%q}`, bearer)
+		case r.URL.Path == "/v2/namespaces/ai/repositories":
+			switch r.URL.Query().Get("page") {
+			case "1":
+				fmt.Fprint(w, `{"next":"x","results":[{"name":"a"},{"name":"b"}]}`)
+			case "2":
+				if !authed {
+					http.Error(w, `{"message":"pagination offset too large for anonymous requests"}`, http.StatusForbidden)
+					return
+				}
+				fmt.Fprint(w, `{"next":"","results":[{"name":"c"}]}`)
+			}
+		case strings.Contains(r.URL.Path, "/c/") && !authed:
+			http.Error(w, "the tags of c were asked for without the token", http.StatusUnauthorized)
+		default:
+			fmt.Fprint(w, `{"results":[{"name":"1B-Q4_K_M","full_size":1073741824}]}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return logins
+	}
+}
+
+func TestDockerModelRunnerLogsInToListPastTheAnonymousLimit(t *testing.T) {
+	username, secret, bearer := "someone", "s-"+rand.Text(), "b-"+rand.Text()
+	srv, logins := hubWithLogin(t, username, secret, bearer)
+	opt := catalogsync.Options{Limit: 2, Client: srv.Client()}
+	fetch := func(creds DockerHubCredentials) int {
+		t.Helper()
+		models, err := (&DockerModelRunner{HubURL: srv.URL, Credentials: creds}).Fetch(context.Background(), opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(models)
+	}
+
+	if got := fetch(nil); got != 2 || logins() != 0 {
+		t.Errorf("no credentials: %d models, %d logins; want 2 and no login", got, logins())
+	}
+	if got := fetch(func(context.Context) (string, string, error) { return username, secret, nil }); got != 3 || logins() != 1 {
+		t.Errorf("accepted credentials: %d models, %d logins; want all 3 past the limit of 2, tags read with the token too", got, logins())
+	}
+	// Every way of having no usable account ends in the anonymous listing
+	// rather than in a failed fetch.
+	for name, creds := range map[string]DockerHubCredentials{
+		"unreadable":       func(context.Context) (string, string, error) { return "", "", errors.New("sealed") },
+		"refused by Hub":   func(context.Context) (string, string, error) { return username, "wrong", nil },
+		"without a token":  func(context.Context) (string, string, error) { return username, "", nil },
+		"without the name": func(context.Context) (string, string, error) { return "", secret, nil },
+	} {
+		if got := fetch(creds); got != 2 {
+			t.Errorf("credentials %s: %d models, want the 2 of the anonymous listing", name, got)
+		}
+	}
+}
+
+func TestNewGivesTheCredentialsToDockerModelRunnerOnly(t *testing.T) {
+	creds := func(context.Context) (string, string, error) { return "", "", nil }
+	srcs, err := New(Names(), WithDockerHubCredentials(creds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range srcs {
+		if dmr, ok := src.(*DockerModelRunner); ok && dmr.Credentials == nil {
+			t.Error("the docker-model-runner source was not given the credentials")
+		}
+	}
+	srcs, err = New([]string{model.OriginDockerModelRunner})
+	if err != nil || srcs[0].(*DockerModelRunner).Credentials != nil {
+		t.Errorf("without the option: credentials set or error %v", err)
 	}
 }

@@ -83,7 +83,7 @@ func NewRegistry(e *Engine) *tools.Registry {
 			"task":      stringProp("Model task, such as chat, vision-chat or embedding"),
 			"modality":  stringProp("Input modality the model accepts, such as text or image"),
 			"format":    stringProp("Artifact file format: hf or gguf"),
-			"runtimeId": stringProp("Runtime profile id an artifact runs on, such as vllm or ollama"),
+			"runtimeId": stringProp("Runtime profile id an artifact runs on, such as vllm, ollama or docker-model-runner"),
 			"source":    stringProp("Artifact source, such as huggingface or ollama"),
 		}),
 		Handle: func(ctx context.Context, nsID string, input json.RawMessage) (any, error) {
@@ -131,7 +131,7 @@ func deployRequestSchema() map[string]any {
 				"description": "Extra arguments appended to the runtime command after the ones the service sets " +
 					"and the artifact's catalog args (runtimes[].args, which a repeated flag here overrides for vllm), " +
 					"such as [\"--max-model-len\", \"32768\"] for vllm. At most 32, each 1 to 256 characters without control " +
-					"characters; --model, --port and --host are refused. Runtime ollama refuses args",
+					"characters; --model, --port and --host are refused. Runtimes ollama and docker-model-runner refuse args",
 			},
 		}, "modelId", "artifactId"),
 		"app": object(map[string]any{

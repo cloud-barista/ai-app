@@ -60,6 +60,8 @@ type Config struct {
 	Recommender RecommenderConfig
 	// CatalogSync fills the model catalog from public model sources.
 	CatalogSync CatalogSyncConfig
+	// OpenBao is where the credentials for those sources are kept.
+	OpenBao OpenBaoConfig
 }
 
 // ServerConfig holds the HTTP settings of the AI-App service.
@@ -236,15 +238,28 @@ type CatalogSyncConfig struct {
 	Limit int
 }
 
+// OpenBaoConfig holds the OpenBao that keeps the credentials for the catalog
+// sources. AI-App initializes and unseals it itself, so there is no token to
+// set.
+type OpenBaoConfig struct {
+	// Addr is the OpenBao address (AIAPP_VAULT_ADDR). Empty leaves OpenBao
+	// unused: no credentials can be registered and the sources are read
+	// anonymously.
+	Addr string
+	// KeyDir is the folder the unseal key and the root token of that OpenBao
+	// are kept in, encrypted (AIAPP_VAULT_KEY_DIR).
+	KeyDir string
+}
+
 // SyncSources are the origins the catalog sync can collect from.
 var SyncSources = []string{model.OriginHuggingFace, model.OriginOllama, model.OriginDockerModelRunner,
 	model.OriginNGC, model.OriginKaggle}
 
 // DefaultSyncSources are the sources the catalog sync runs when
-// AIAPP_CATALOG_SYNC_SOURCES is not set, in order. docker-model-runner, ngc
-// and kaggle are left out because no runtime profile serves their artifacts
-// yet; setting the variable turns them on.
-var DefaultSyncSources = []string{model.OriginHuggingFace, model.OriginOllama}
+// AIAPP_CATALOG_SYNC_SOURCES is not set, in order. ngc and kaggle are left
+// out because no runtime profile serves their artifacts yet; setting the
+// variable turns them on.
+var DefaultSyncSources = []string{model.OriginHuggingFace, model.OriginOllama, model.OriginDockerModelRunner}
 
 // ArchiveConfig holds the deployment/control archive location.
 type ArchiveConfig struct {
@@ -305,6 +320,7 @@ func Load() (*Config, error) {
 	v.SetDefault("catalog_sync.interval", 24*time.Hour)
 	v.SetDefault("catalog_sync.sources", strings.Join(DefaultSyncSources, ","))
 	v.SetDefault("catalog_sync.limit", 100)
+	v.SetDefault("vault.key_dir", "./data/vault-keys")
 
 	// AutomaticEnv only resolves keys that viper already knows about.
 	for _, key := range []string{
@@ -354,6 +370,8 @@ func Load() (*Config, error) {
 		"catalog_sync.interval",
 		"catalog_sync.sources",
 		"catalog_sync.limit",
+		"vault.addr",
+		"vault.key_dir",
 	} {
 		if err := v.BindEnv(key); err != nil {
 			return nil, fmt.Errorf("failed to bind env for %q: %w", key, err)
@@ -441,6 +459,10 @@ func Load() (*Config, error) {
 			Interval: v.GetDuration("catalog_sync.interval"),
 			Sources:  splitList(v.GetString("catalog_sync.sources")),
 			Limit:    v.GetInt("catalog_sync.limit"),
+		},
+		OpenBao: OpenBaoConfig{
+			Addr:   strings.TrimRight(strings.TrimSpace(v.GetString("vault.addr")), "/"),
+			KeyDir: strings.TrimSpace(v.GetString("vault.key_dir")),
 		},
 	}
 

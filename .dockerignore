@@ -1,3 +1,7 @@
 # Container data of docker compose. It belongs to the container users, so the
 # build cannot read it, and none of it goes into the image.
 container-volume/
+
+# Read by docker compose on the host, never by the build. It holds tokens,
+# which do not belong in a build layer.
+.env

@@ -57,6 +57,12 @@ type AppDependencies struct {
 	// Sync fills the model catalog from public model sources. Nil leaves the
 	// catalog sync disabled: GET /catalog/sync says so and POST answers 503.
 	Sync *catalogsync.Runner
+	// Secrets keeps the credentials of the catalog sources. Nil leaves them
+	// unavailable: the credential routes answer 503.
+	Secrets SecretStore
+	// KeyStoreFailed says Secrets is nil because the OpenBao key store could
+	// not be opened, and not because no OpenBao is configured.
+	KeyStoreFailed bool
 }
 
 // NewAppServer builds the AI-App service: catalog, deployment, tools, the MCP
@@ -81,6 +87,9 @@ func NewAppServer(cfg *config.Config, deps AppDependencies) *Server {
 		recommend:  recommender,
 		status:     status,
 		sync:       deps.Sync,
+		secrets:    deps.Secrets,
+
+		keyStoreFailed: deps.KeyStoreFailed,
 	}
 
 	// The engine and partner agent readiness are open here as their own are
@@ -123,6 +132,11 @@ func NewAppServer(cfg *config.Config, deps AppDependencies) *Server {
 	g.GET("/models/:modelId/artifacts/:artifactId/compose", handler.RestGetModelCompose)
 	g.GET("/runtimes", handler.RestGetAllRuntimeProfiles)
 	g.GET("/runtimes/:runtimeId", handler.RestGetRuntimeProfile)
+
+	// The credentials the catalog sync reads its sources with.
+	g.PUT("/credentials/dockerhub", handler.RestPutDockerHubCredential)
+	g.GET("/credentials/dockerhub", handler.RestGetDockerHubCredential)
+	g.DELETE("/credentials/dockerhub", handler.RestDeleteDockerHubCredential)
 
 	// Deployment of inference services and applications onto nodes CB-Tumblebug
 	// already runs, and control of those nodes.

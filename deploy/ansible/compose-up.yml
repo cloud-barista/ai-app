@@ -15,7 +15,9 @@
 #                   shown with the task in Semaphore
 #   wait_services   optional list of one-shot services that must exit 0 before
 #                   the service counts as ready, for example the ollama
-#                   model-pull service; waited for with `docker compose wait`
+#                   model-pull service; waited for with `docker compose wait`.
+#                   When one does not, the run fails with the last lines of
+#                   its log
 #   wait_timeout    optional, seconds to wait for each of them (default 1800)
 #   health_url      optional; polled from the node itself with curl
 #   health_retries  optional, attempts before giving up (default 60)
@@ -75,12 +77,49 @@
       loop: "{{ wait_services | default([]) }}"
       register: wait_result
       changed_when: false
-      # Compose v5.6 prints 'container "<id>" exited with status code <n>'
-      # and exits with <n>; the output is checked too, in case a compose
-      # version exits 0 whatever the code it prints.
-      failed_when: >-
-        wait_result.rc != 0 or
-        (wait_result.stdout | trim) is not search('(^|\\s)0$')
+      failed_when: false
+
+    # The exit code alone does not say why a pull failed (a model that does
+    # not exist, a registry that refuses the node), so the last lines of the
+    # service log go into the failure message.
+    #
+    # Compose v5.6 prints 'container "<id>" exited with status code <n>'
+    # and exits with <n>; the output is checked too, in case a compose
+    # version exits 0 whatever the code it prints.
+    #
+    # ollama pull redraws one line with cursor moves, other terminal escape
+    # sequences and a spinner character. Each redraw is put on its own line,
+    # the escape sequences and everything that is not printable ASCII are
+    # taken out, and repeated lines are folded, so that the lines kept are
+    # the ones that say something.
+    - name: Read the log of the one-shot services that did not exit 0
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: >-
+          docker compose -p {{ compose_project | quote }} logs --no-color --no-log-prefix --tail 50
+          {{ item.item | quote }} 2>&1
+          | sed -E 's/\x1b\[[0-9]*G/\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' | tr '\r' '\n'
+          | LC_ALL=C sed -E 's/[^[:print:]]//g; s/[[:space:]]+$//' | grep -v '^[[:space:]]*$' | uniq | tail -n 5
+      args:
+        chdir: "{{ node_dir }}"
+      loop: "{{ wait_result.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.rc != 0 or (item.stdout | trim) is not search('(^|\\s)0$')
+      register: wait_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when a one-shot service did not exit 0
+      ansible.builtin.fail:
+        msg: >-
+          Service {{ item.item.item }} did not exit 0
+          ({{ item.item.stdout | default('') | trim | default('no output', true) }}, rc {{ item.item.rc }}).
+          Its last log lines: {{ item.stdout_lines | default([]) | join(' | ') | default('none', true) }}
+      loop: "{{ wait_logs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.item }}"
+      when: item is not skipped
 
     - name: Wait until the service answers
       ansible.builtin.command:

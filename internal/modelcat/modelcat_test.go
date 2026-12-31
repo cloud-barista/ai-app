@@ -342,13 +342,24 @@ func TestRegisterRejectsInvalidModel(t *testing.T) {
 
 func TestBuiltinRuntimesAreValid(t *testing.T) {
 	engines := Runtimes()
-	if len(engines) != 2 {
-		t.Fatalf("engines = %d, want 2", len(engines))
+	if len(engines) != 3 {
+		t.Fatalf("engines = %d, want 3", len(engines))
 	}
 	for i := range engines {
 		if err := engines[i].Validate(); err != nil {
 			t.Errorf("engine %s: %v", engines[i].ID, err)
 		}
+	}
+}
+
+func TestDockerModelRunnerProfile(t *testing.T) {
+	engine, err := Runtime(model.RuntimeDockerModelRunner)
+	if err != nil {
+		t.Fatalf("Runtime: %v", err)
+	}
+	if engine.Port != 12434 || engine.HealthPath != "/" || engine.APIBasePath != "/engines/v1" ||
+		!engine.LoadsFormat(model.FormatGGUF) || engine.LoadsFormat(model.FormatHF) {
+		t.Errorf("profile = %+v", engine)
 	}
 }
 

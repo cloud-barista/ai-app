@@ -542,6 +542,21 @@ definitions:
     - ref
     - source
     type: object
+  model.CredentialStatus:
+    properties:
+      registered:
+        description: Registered is false when nothing is stored.
+        example: true
+        type: boolean
+      updatedAt:
+        description: UpdatedAt is when the credential was last registered.
+        example: "2026-12-28T05:00:00Z"
+        type: string
+      username:
+        description: Username is the user name of the registered account.
+        example: myaccount
+        type: string
+    type: object
   model.DependencyStatus:
     properties:
       latencyMs:
@@ -565,6 +580,19 @@ definitions:
       version:
         description: Version is the version it reports, when it reports one.
         example: v2.12.17-5767d93-1741607759
+        type: string
+    type: object
+  model.DockerHubCredential:
+    properties:
+      token:
+        description: |-
+          Token is a personal access token of that user. Read-only scope is
+          enough.
+        example: dckr_pat_...
+        type: string
+      username:
+        description: Username is the Docker Hub user name.
+        example: myaccount
         type: string
     type: object
   model.Endpoint:
@@ -1820,6 +1848,12 @@ definitions:
         items:
           type: string
         type: array
+      gpuImage:
+        description: |-
+          GPUImage is the image a deployment that asks for the GPU runs instead
+          of Image. It is empty when Image computes on the GPU as well.
+        example: docker/model-runner:v1.2.11-cuda
+        type: string
       healthPath:
         description: HealthPath answers 200 once the runtime is up.
         example: /health
@@ -2646,6 +2680,112 @@ paths:
       summary: Run the catalog sync now
       tags:
       - '[Model] AI Model Catalog'
+  /credentials/dockerhub:
+    delete:
+      description: Delete the registered Docker Hub account. From its next run the
+        catalog sync lists Docker Model Runner models anonymously, which Docker Hub
+        stops at 100 repositories; the models beyond those stay in the catalog and
+        are marked stale.
+      operationId: DeleteDockerHubCredential
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Removed
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+        "404":
+          description: No account is registered
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+        "502":
+          description: OpenBao answered with an error
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+        "503":
+          description: No OpenBao is configured, or it does not answer or could not
+            be unsealed
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+      security:
+      - BearerAuth: []
+      summary: Remove the Docker Hub account of the catalog sync
+      tags:
+      - '[Credential] Credentials'
+    get:
+      description: Report whether the catalog sync has a Docker Hub account to log
+        in with, and when one is registered its user name and when it was registered.
+        The token is not returned. registered false means the sync lists Docker Model
+        Runner models anonymously, which Docker Hub stops at 100 repositories.
+      operationId: GetDockerHubCredential
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Whether an account is registered
+          schema:
+            $ref: '#/definitions/model.CredentialStatus'
+        "502":
+          description: OpenBao answered with an error
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+        "503":
+          description: No OpenBao is configured, or it does not answer or could not
+            be unsealed
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+      security:
+      - BearerAuth: []
+      summary: Tell whether a Docker Hub account is registered
+      tags:
+      - '[Credential] Credentials'
+    put:
+      consumes:
+      - application/json
+      description: 'Store the Docker Hub user name and personal access token the catalog
+        sync logs in with, in place of any registered before. Docker Hub gives an
+        anonymous caller the first 100 repositories of the ai namespace only; logged
+        in, the sync lists every Docker Model Runner model. The account is kept in
+        the OpenBao AI-App runs (AIAPP_VAULT_ADDR), which AI-App initializes and unseals
+        itself, and is used from the next run of the sync: POST /catalog/sync starts
+        one. The token is never returned by any route. AI-App does not check the account
+        against Docker Hub here: a refused login is reported in the log of the sync,
+        which then lists anonymously. Send this over a connection nobody else can
+        read: the body carries the token.'
+      operationId: PutDockerHubCredential
+      parameters:
+      - description: Docker Hub user name and personal access token
+        in: body
+        name: credential
+        required: true
+        schema:
+          $ref: '#/definitions/model.DockerHubCredential'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Registered
+          schema:
+            $ref: '#/definitions/model.CredentialStatus'
+        "400":
+          description: The body is malformed, or the user name or the token is empty,
+            too long or holds a space or a control character
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+        "502":
+          description: OpenBao answered with an error
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+        "503":
+          description: No OpenBao is configured, or it does not answer or could not
+            be unsealed
+          schema:
+            $ref: '#/definitions/model.SimpleMsg'
+      security:
+      - BearerAuth: []
+      summary: Register the Docker Hub account of the catalog sync
+      tags:
+      - '[Credential] Credentials'
   /deployments:
     get:
       description: 'List the deployments made through POST /deployments, newest first,
@@ -2717,7 +2857,7 @@ paths:
       description: |-
         Deploy an inference service or an uploaded AI application onto nodes CB-Tumblebug already runs. This service does not create VMs.
 
-        type inference needs inference: modelId and artifactId from GET /models, and optionally runtimeId (a runtime profile from GET /runtimes the artifact lists; defaults to its first), gpu and args (extra runtime arguments appended after the ones the service sets and the catalog args of the artifact, runtimes[].args, which a repeated flag here overrides for vllm, such as ["--max-model-len","32768"] for vllm; at most 32, each 1 to 256 characters without control characters, never --model, --port or --host; ollama refuses them). A docker-compose.yml is rendered from the artifact and the runtime profile (preview it with GET /models/{modelId}/artifacts/{artifactId}/compose). type app needs app: name and version (0 takes the latest) from GET /apps. Both take env, written to a .env file next to the deployed files; names match [A-Z_][A-Z0-9_]*, values hold no line break and no single quote.
+        type inference needs inference: modelId and artifactId from GET /models, and optionally runtimeId (a runtime profile from GET /runtimes the artifact lists; defaults to its first), gpu and args (extra runtime arguments appended after the ones the service sets and the catalog args of the artifact, runtimes[].args, which a repeated flag here overrides for vllm, such as ["--max-model-len","32768"] for vllm; at most 32, each 1 to 256 characters without control characters, never --model, --port or --host; ollama and docker-model-runner refuse them). docker-model-runner runs its CUDA image (gpuImage of the profile) with gpu on and its CPU image otherwise; with gpu on the deployment succeeds only for a model that answers a chat completion or an embedding request, because one is sent to load the model before the GPU is checked. A docker-compose.yml is rendered from the artifact and the runtime profile (preview it with GET /models/{modelId}/artifacts/{artifactId}/compose). type app needs app: name and version (0 takes the latest) from GET /apps. Both take env, written to a .env file next to the deployed files; names match [A-Z_][A-Z0-9_]*, values hold no line break and no single quote.
 
         Each target is {kind: node, nsId, infraId, nodeId, sshUser}. The cloud, region, zone, address, SSH user and SSH key are read from the node in CB-Tumblebug (public IP, or private IP when there is none). sshUser is optional (1 to 32 characters matching [a-z_][a-z0-9_-]*) and replaces the SSH user CB-Tumblebug reports (nodeUserName) in the Semaphore inventory, while the key stays the one CB-Tumblebug holds. Without sshUser, before the playbooks of a node run, the service logs in to the node over SSH with that key (authentication only, no command, 10 seconds per attempt, at most 6 attempts) as the CB-Tumblebug user and keeps it when the node accepts it. CB-Tumblebug creates its login user cb-user with useradd -G sudo, which fails on images without a sudo group (RHEL, Rocky, AlmaLinux and Amazon Linux use wheel), and such a node has no cb-user, while the image default user accepts the same key. So when the node refuses the CB-Tumblebug user, the default users of the node image (from its osType: ec2-user for Amazon Linux, RHEL and SUSE, rocky, almalinux then ec2-user, centos, fedora, opc then ec2-user for Oracle Linux, admin for Debian, ubuntu; ec2-user, ubuntu and admin for an OS not recognized; never root) are tried in order and the first accepted is used, with a note naming both users. When every user is refused, or the node cannot be reached yet (still booting), the CB-Tumblebug user is kept and a note says so; install-docker then waits for the node as before. nodes[].sshUser and nodes[].steps[].sshUser record the user the playbooks ran as, and nodes[].sshUserSource where it came from (request, tumblebug or fallback). kind k8s is reserved and answered with 422. When gpu is omitted it is taken from the node spec (acceleratorType gpu); a spec that cannot be read means no GPU, and nodes[].notes says why.
 
@@ -3364,10 +3504,15 @@ paths:
         format. The file starts with one `docker compose up -d`: for vllm it runs
         the OpenAI compatible server with --model set to the artifact ref (and --runner
         pooling for an embedding model); for ollama it runs the server and a one-shot
-        container that pulls the model once the server is healthy. HF_TOKEN is left
-        to the environment or a .env file beside the compose file. Each arg is appended
-        to the vllm command after those arguments, as inference.args of POST /deployments
-        is; ollama refuses them with 400.'
+        container that pulls the model once the server is healthy; for docker-model-runner
+        it runs Docker Model Runner from its image and a one-shot container that asks
+        it to pull the model, and gpu=true runs them from the CUDA image of the profile
+        (gpuImage) with the GPU reserved for the runner, and has the pull container
+        load the model with one chat completion or embedding request, so a model that
+        answers neither fails a GPU deployment. HF_TOKEN is left to the environment
+        or a .env file beside the compose file. Each arg is appended to the vllm command
+        after those arguments, as inference.args of POST /deployments is; ollama and
+        docker-model-runner refuse them with 400.'
       operationId: GetModelCompose
       parameters:
       - default: qwen3-vl-8b
@@ -3409,7 +3554,8 @@ paths:
           schema:
             type: string
         "400":
-          description: gpu is not a boolean, or an arg is refused
+          description: gpu is not a boolean, an arg is refused, or the runtime does
+            not take the GPU
           schema:
             $ref: '#/definitions/model.SimpleMsg'
         "404":

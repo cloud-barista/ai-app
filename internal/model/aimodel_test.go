@@ -57,6 +57,12 @@ func TestModelValidate(t *testing.T) {
 		{"ollama runtime args", func(m *Model) {
 			m.Artifacts[1].Runtimes[0].Args = []string{"--max-model-len", "32768"}
 		}, "artifacts[1].runtimes[0].args args are not supported by runtime ollama"},
+		{"docker-model-runner runtime args", func(m *Model) {
+			m.Artifacts[1].Runtimes[0] = RuntimeCompat{RuntimeID: RuntimeDockerModelRunner, Args: []string{"--ctx-size", "4096"}}
+		}, "artifacts[1].runtimes[0].args args are not supported by runtime docker-model-runner"},
+		{"docker-model-runner runtime without args", func(m *Model) {
+			m.Artifacts[1].Runtimes[0] = RuntimeCompat{RuntimeID: RuntimeDockerModelRunner}
+		}, ""},
 		{"runtime args set port", func(m *Model) {
 			m.Artifacts[0].Runtimes[0].Args = []string{"--port", "9000"}
 		}, "artifacts[0].runtimes[0].args[0] must not set --port"},

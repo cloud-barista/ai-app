@@ -86,13 +86,13 @@
 | 길 | `origin` | 누가 |
 |------|------|------|
 | 기본 모델 (시드) | `seed` | 코드. 카탈로그 파일이 없을 때 한 번 |
-| 자동 수집 | `huggingface`, `ollama` (기본). `docker-model-runner`, `ngc`, `kaggle` 은 켜야 돈다 | AI-App 이 기동 때와 주기마다 출처 API 를 읽어 넣는다 |
+| 자동 수집 | `huggingface`, `ollama`, `docker-model-runner` (기본). `ngc`, `kaggle` 은 켜야 돈다 | AI-App 이 기동 때와 주기마다 출처 API 를 읽어 넣는다 |
 | 등록 | `manual` | 운영자·협력 기관이 `POST /aiapp/models` |
 
 - 수집은 출처가 적은 값을 그대로 넣고, 모델이 쓸 만한지는 판단하지 않는다(경희대 몫). 우리가 정하는 것은 띄울 수 있는지 하나다.
-  HF 는 고정한 vLLM 버전의 지원 아키텍처면 `vllm`, Ollama 라이브러리는 `ollama`, 나머지는 런타임 없음.
+  HF 는 고정한 vLLM 버전의 지원 아키텍처면 `vllm`, Ollama 라이브러리는 `ollama`, Docker Model Runner 는 GGUF 태그면 `docker-model-runner`, 나머지는 런타임 없음.
 - 수집은 자기 출처의 항목만 바꾼다. `seed`·`manual` 은 건드리지 않고, 사라진 항목은 `stale` 로 둔다. 배포가 성공하면 `verifiedAt` 이 남고 수집이 그 값을 지우지 않는다.
-- `docker-model-runner`, `ngc`, `kaggle` 은 그 아티팩트를 띄울 런타임이 아직 없어 기본으로 끈다. 설정(`AIAPP_CATALOG_SYNC_SOURCES`)에서 빠진 출처의 항목은 수집이 끝날 때 지운다. 켜 두었다가 끄면 목록에서 사라진다.
+- `ngc`, `kaggle` 은 그 아티팩트를 띄울 런타임이 아직 없어 기본으로 끈다. 설정(`AIAPP_CATALOG_SYNC_SOURCES`)에서 빠진 출처의 항목은 수집이 끝날 때 지운다. 켜 두었다가 끄면 목록에서 사라진다.
 - 카탈로그 파일에 `origin` 이 없는 항목은 `manual` 로 읽는다. 다만 ID 가 시드 모델 ID 면 `origin` 이 생기기 전에 시드가 쓴 것이라 `seed` 로 읽는다.
 - 출처가 닿지 않으면 그 출처만 건너뛴다. 동작과 설정은 [docs/api/README.md](../api/README.md) 9-2 에 있다.
 

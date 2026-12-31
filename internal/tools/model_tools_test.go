@@ -88,8 +88,8 @@ func TestGetModelAndListEngines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list_runtimes: %v", err)
 	}
-	if got := len(out.(model.RuntimeProfileListResp).Runtimes); got != 2 {
-		t.Errorf("list_runtimes = %d runtimes, want 2", got)
+	if got := len(out.(model.RuntimeProfileListResp).Runtimes); got != 3 {
+		t.Errorf("list_runtimes = %d runtimes, want 3", got)
 	}
 }
 
