@@ -360,7 +360,7 @@ Random Forest는 1–3회차로 학습하고 4회차로 검증한 뒤 5회차로
 | `AIAPP_SEMAPHORE_URL` | (compose: `http://semaphore:3000`) | Semaphore API |
 | `AIAPP_SEMAPHORE_USERNAME` / `_PASSWORD` 또는 `AIAPP_SEMAPHORE_TOKEN` | | Semaphore 로그인 |
 | `AIAPP_SEMAPHORE_UI_URL` | | 브라우저가 닿는 Semaphore 주소. 기록에 `taskUrl` 링크가 붙음 |
-| `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | 배포 파일을 두는 곳. Semaphore 도 같은 절대경로로 봐야 함 |
+| `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | 배포 파일을 두는 곳. Semaphore 도 같은 절대경로로 봐야 함. 노드의 런타임·응용마다 최근 배포와 최근 dry-run 의 것만, 내릴 때까지 남음 |
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | 노드 보안 그룹에 서빙 포트를 엶 |
 | `AIAPP_MODEL_STORE_FILE` | (비면 메모리) | 모델 카탈로그를 저장하는 JSON 파일 |
 | `AIAPP_DEPLOYMENT_STORE_FILE` | (비면 메모리) | 배포 기록을 저장하는 JSON 파일. playbook 로그는 그 옆 `<이름>-logs/` 폴더에 둠 |

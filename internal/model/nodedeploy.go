@@ -491,7 +491,9 @@ type NodeDeployResult struct {
 	// not be read.
 	Notes []string `json:"notes,omitempty"`
 	// StageDir is the folder the files were placed in on the shared stage
-	// volume: <AIAPP_STAGE_ROOT>/<deployment id>/<csp>-<node id>.
+	// volume: <AIAPP_STAGE_ROOT>/<deployment id>/<csp>-<node id>. It is
+	// empty once that folder was removed, after the deployment was taken down
+	// or a later one of the same work key ended.
 	StageDir string `json:"stageDir,omitempty" example:"/var/lib/aiapp/stage/3f9b2c4e-8a51-4d27-9e0c-5b1f6a7d2e48/aws-vm1"`
 	// WorkKey names what the deployment occupies on the node: ms-<runtime>
 	// for an inference service, app-<name> for an application. A later deployment of

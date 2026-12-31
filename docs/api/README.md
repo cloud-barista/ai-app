@@ -390,7 +390,7 @@ curl -sS -H "$AUTH" "$AIAPP_URL/deployments/$id/progress"
 | `phase` | 그동안 하는 일 |
 |---|---|
 | `reading-node` | CB-Tumblebug 에서 노드와 SSH 키를 읽음 |
-| `staging` | 공유 stage 폴더에 compose·스크립트·`.env` 를 둠 (dry-run 은 여기서 끝) |
+| `staging` | 공유 stage 폴더에 compose·스크립트·`.env` 를 둠 (dry-run 은 여기서 끝). 폴더는 노드의 같은 런타임·같은 응용마다 최근 배포와 최근 dry-run 의 것만 남고, 지워지면 기록의 `stageDir` 가 빠짐 |
 | `checking-ssh` | 노드에 SSH 로그인만 해 보고 사용자를 정함 (`targets[].sshUser` 를 주면 건너뜀). 부팅 중인 노드면 1분쯤 걸림 |
 | `waiting-node-lock` | 같은 노드의 같은 작업 키(런타임·응용 이름)를 다른 배포가 하고 있어서 기다림 |
 | `install-docker` | docker(GPU 노드면 NVIDIA Container Toolkit 까지)를 설치. 이미 있으면 금방 끝남 |

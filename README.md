@@ -384,7 +384,7 @@ The [optimization contract](docs/api/inference-optimization.md) describes traini
 | `AIAPP_SEMAPHORE_URL` | (compose: `http://semaphore:3000`) | Semaphore API |
 | `AIAPP_SEMAPHORE_USERNAME` / `_PASSWORD` or `AIAPP_SEMAPHORE_TOKEN` | | Semaphore login |
 | `AIAPP_SEMAPHORE_UI_URL` | | Browser address of Semaphore; adds `taskUrl` links to records |
-| `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | Where deployment files are staged. Semaphore must see the same absolute path |
+| `AIAPP_STAGE_ROOT` | `/var/lib/aiapp/stage` | Where deployment files are staged. Semaphore must see the same absolute path. Only the latest deployment and dry run of each runtime or application on a node are kept, until they are taken down |
 | `AIAPP_DEPLOYMENT_OPEN_PORTS` | `true` | Open serving ports on the node's security groups |
 | `AIAPP_MODEL_STORE_FILE` | (empty: memory) | JSON file that keeps the model catalog |
 | `AIAPP_DEPLOYMENT_STORE_FILE` | (empty: memory) | JSON file that keeps deployment records. Playbook logs go to the folder beside it, `<name>-logs/` |

@@ -261,7 +261,10 @@ Semaphore 화면에서 대상이 `127.0.0.1` 로만 보이고 병렬 실행을 �
   다시 만든다는 보장이 없어서다. 프로젝트가 없으면 아무 일도 하지 않는다. 다시 배포하는 동안 응용이 잠깐 끊기는 것은 감수한다.
 - 같은 노드의 같은 작업 키는 서비스 안에서 한 배포씩 돈다. 앞 배포가 끝나야 다음 배포가 Semaphore 태스크를 시작한다.
   노드에 남는 것은 나중에 접수된 배포다. 나중 것이 먼저 노드를 잡아 서비스를 띄웠으면, 늦게 온 앞 배포는 아무것도 돌리지 않고 실패로 끝난다.
-- 공유 저장소 stage 폴더(`<uuid>/<csp>-<nodeId>/`)와 배포 기록은 지금처럼 배포 ID 별로 남는다. 배포 기록의 노드 결과에
+- 배포 기록은 배포 ID 별로 남는다. 공유 저장소 stage 폴더(`<uuid>/<csp>-<nodeId>/`)는 노드의 작업 키마다 가장 최근 배포의 것
+  하나와 가장 최근 dry-run 의 것 하나만 남긴다. 다시 실행과 rollback 은 기록된 요청으로 새 배포를 만들어 stage 를 새로 쓰므로 지난
+  폴더가 필요 없다. 밀려난 폴더와 내린 배포의 폴더는 배포가 끝날 때, 내릴 때, 기동할 때 지우고 기록의 `stageDir` 를 비운다. 기록이
+  가리키는 폴더만 지운다. 기록을 메모리에만 두면(`AIAPP_DEPLOYMENT_STORE_FILE` 이 빔) 재기동 전 폴더는 남는다. 배포 기록의 노드 결과에
   작업 키(`workKey`)와 노드 폴더(`nodeDir`)를 남긴다.
 - docker compose 프로젝트 이름에는 `.` 을 쓸 수 없어서, 응용 이름에 `.` 을 쓸 수 없다. 업로드에서 거절하고, 배포 요청
   단계에서도 다시 거절한다.
@@ -377,7 +380,7 @@ Qwen3-VL-8B-Instruct `image-text-to-text` BF16, Ministral-3-8B-Instruct-2512 FP8
 | 서빙 포트의 출처 제한이 없다 | AI-App 은 배포가 성공하면 노드 보안 그룹에 서빙 포트를 `0.0.0.0/0` 으로 열고, 내릴 때 닫지 않는다. vLLM 은 API 키로 `/v1` 을 막지만 Ollama 와 응용은 인증이 없다 |
 | Semaphore 는 깨진 키에 panic 한다 | Semaphore v2.12.17 은 형식이 깨진 SSH 키를 등록할 때 거절하지 않고, 그 키를 쓰는 태스크에서 프로세스 전체가 panic("close of nil channel", `pkg/ssh/agent.go`)으로 죽는다. 우리는 PEM 개인키 블록인지 먼저 검사해 막는다(`internal/semaphore/run.go` `CheckPrivateKey`). PEM 블록 안의 키 내용까지는 검사하지 않는다 |
 | 큰 모델은 시간 상한에 걸릴 수 있다 | 태스크 하나의 상한이 `AIAPP_SEMAPHORE_TIMEOUT` 기본 30분이고, Ollama 모델 pull 대기 `wait_timeout` 기본 1800초도 30분이다. vLLM 은 `/health` 가 가중치를 다 받은 뒤 응답하는데 `compose-up` 의 헬스 대기는 10초 간격 60번(약 10분)이다. 큰 모델을 처음 받는 노드는 이 상한들에 걸릴 수 있다 |
-| compose env 가 평문으로 남는다 | 배포 요청의 `env`(예 `HF_TOKEN`)와 vLLM API 키가 배포 기록(`AIAPP_DEPLOYMENT_STORE_FILE`), 배포·제어 아카이브, 공유 저장소의 `.env`, 노드의 `.env` 에 평문으로 남는다. `app.envFrom` 을 쓰면 배포 기록에는 이름만 남지만 `.env` 에는 값이 들어간다 |
+| compose env 가 평문으로 남는다 | 배포 요청의 `env`(예 `HF_TOKEN`)와 vLLM API 키가 배포 기록(`AIAPP_DEPLOYMENT_STORE_FILE`), 배포·제어 아카이브, 공유 저장소의 `.env`(배포를 내리거나 다음 배포가 바꾸면 지워짐), 노드의 `.env` 에 평문으로 남는다. `app.envFrom` 을 쓰면 배포 기록에는 이름만 남지만 `.env` 에는 값이 들어간다 |
 | 실측하지 못한 경로 | `install-docker` 가 docker 를 처음부터 까는 분기는 RHEL 9·Amazon Linux 2023(aws)과 AlmaLinux 9(azure) 실제 VM 에서 확인했고, Ubuntu·Debian·Fedora·Oracle Linux·CentOS Stream 은 실제 VM 에서 돌지 않았다(Ubuntu·Debian 은 컨테이너로만 확인) |
 | CB-Tumblebug 이 만든 aws RHEL 계열 VM 에 `cb-user` 가 없다 | cb-spider 의 사용자 생성이 `useradd -G sudo` 라 `sudo` 그룹이 없는 이미지에서 실패한다. AI-App 은 노드가 `cb-user` 를 거절하면 이미지 기본 사용자를 찾아 써서 피해 간다(4.1). 이미지 OS 가 표에 없거나 기본 사용자가 표와 다르면 `targets[].sshUser` 로 줘야 한다. 고칠 곳은 cb-spider 다 |
 | 엔진 대기 상한이 AI-App 쪽 상한보다 짧다 | 엔진의 대기 단계는 `AIAPP_HEALTH_TIMEOUT` 기본 15분에서 멈추는데, AI-App 은 노드마다 `install-docker` 와 `compose-up` 을 각각 최대 30분(`AIAPP_SEMAPHORE_TIMEOUT`)까지 돌린다. 엔진 실행은 실패로 끝났는데 배포는 나중에 성공하는 일이 생긴다 |

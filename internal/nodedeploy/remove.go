@@ -151,6 +151,7 @@ func (s *Service) Remove(ctx context.Context, id string) (*model.NodeDeployment,
 		Bool("dryRun", s.opts.DryRun).Msg("Accepted deployment removal")
 
 	if runs == 0 {
+		s.cleanStages()
 		if final, ok := s.store.Get(id); ok {
 			s.archiveRemoval(final, now, false)
 		}
@@ -304,6 +305,7 @@ func (s *Service) executeRemoval(ctx context.Context, id string, actions []remov
 		d.Status = final.Status
 		d.RemovedAt = &now
 	})
+	s.cleanStages()
 	log.Info().Str("deploymentId", id).Str("status", final.Status).Msg("Deployment removal ended")
 }
 

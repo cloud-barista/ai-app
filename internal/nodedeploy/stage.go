@@ -9,7 +9,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/rs/zerolog/log"
+
 	"github.com/ish-hcc/ai-agent-proto/internal/appstore"
+	"github.com/ish-hcc/ai-agent-proto/internal/model"
 )
 
 // Names of the files this service writes into a stage folder. Those it adds
@@ -177,6 +180,67 @@ func stageApp(versionDir, dir string) error {
 		}
 	}
 	return copyFile(filepath.Join(versionDir, appstore.ScriptFile), filepath.Join(dir, ScriptFile), stageScriptPerm)
+}
+
+// cleanStages removes the stage folders nothing needs any more. Semaphore
+// reads one only while the playbooks of its node run, and no later deployment
+// reads that of an earlier one. What is kept, for an operator to look into, is
+// the folder of the latest deployment of each work key on each node, and that
+// of the latest dry run, until it is taken down.
+//
+// Only folders a record names are removed: another service may use the same
+// stage root. A folder that cannot be removed is tried again the next time.
+func (s *Service) cleanStages() {
+	root := s.opts.StageRoot
+	if !filepath.IsAbs(root) {
+		return
+	}
+	s.stageMu.Lock()
+	defer s.stageMu.Unlock()
+	type slot struct {
+		target, workKey string
+		dryRun          bool
+	}
+	taken := make(map[slot]bool)
+	removed := make(map[string][]int)
+	for _, d := range s.store.List() {
+		place, err := placementFor(&d.Request)
+		if err != nil {
+			continue
+		}
+		busy := inProgress(d.Status)
+		for i, n := range d.Nodes {
+			if n.StageDir == "" || n.Node == nil {
+				continue
+			}
+			if n.Status != model.NodeDeployRemoved || busy {
+				at := slot{n.Target.Key(), place.WorkKey, d.DryRun}
+				latest := !taken[at]
+				taken[at] = true
+				if latest || busy {
+					continue
+				}
+			}
+			if dir, err := stageDir(root, d.ID, n.Node.CSP, n.Target.NodeID); err != nil || dir != n.StageDir {
+				continue
+			}
+			if err := os.RemoveAll(n.StageDir); err != nil {
+				log.Warn().Str("error", err.Error()).Str("deploymentId", d.ID).Msg("Failed to remove a stage folder")
+				continue
+			}
+			removed[d.ID] = append(removed[d.ID], i)
+		}
+		if !busy && filepath.IsLocal(d.ID) && filepath.Base(d.ID) == d.ID {
+			_ = os.Remove(filepath.Join(root, d.ID))
+		}
+	}
+	if len(removed) == 0 {
+		return
+	}
+	if err := s.store.forgetStageDirs(removed); err != nil {
+		log.Error().Err(err).Msg("Failed to record the stage folders removed")
+	}
+	log.Info().Int("deployments", len(removed)).Msg("Removed stage folders no longer needed")
 }
 
 func copyFile(src, dst string, perm os.FileMode) (err error) {

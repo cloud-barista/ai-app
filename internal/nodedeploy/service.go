@@ -154,6 +154,8 @@ type Service struct {
 
 	// locks keeps two deployments off the same placement of a node at once.
 	locks placementLocks
+	// stageMu keeps two cleanings of the stage apart.
+	stageMu sync.Mutex
 
 	// nodeTimeout and listTimeout are endpointNodeTimeout and
 	// endpointListTimeout; tests shorten them.
@@ -179,6 +181,7 @@ func NewService(tb Tumblebug, runner Runner, models *modelcat.Store, apps *appst
 		log.Warn().Err(err).Str("dir", opts.StageRoot).
 			Msg("Other accounts of the host may read the stage folder, which holds env values and API keys")
 	}
+	s.cleanStages()
 	return s
 }
 
@@ -497,6 +500,7 @@ func (s *Service) execute(ctx context.Context, id string, p *plan) {
 		d.Status = final.Status
 		d.FinishedAt = &now
 	})
+	s.cleanStages()
 	log.Info().Str("deploymentId", id).Str("status", final.Status).Msg("Node deployment ended")
 }
 

@@ -264,6 +264,21 @@ func (s *Store) Update(id string, change func(*model.NodeDeployment)) error {
 	return errors.Join(outputErr, s.save())
 }
 
+// forgetStageDirs clears the stage folder of the nodes, given by index, of
+// each deployment.
+func (s *Store) forgetStageDirs(nodes map[string][]int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, indexes := range nodes {
+		if d, ok := s.records[id]; ok {
+			for _, i := range indexes {
+				d.Nodes[i].StageDir = ""
+			}
+		}
+	}
+	return s.save()
+}
+
 // Get reads a copy of one record without task output.
 func (s *Store) Get(id string) (*model.NodeDeployment, bool) {
 	s.mu.RLock()
