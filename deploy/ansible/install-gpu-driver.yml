@@ -16,9 +16,9 @@
 #                 sizes and NVads A10 v5) gets the GRID driver instead, the
 #                 driver Microsoft supports there (the A10 of NVads A10 v5 is a
 #                 vGPU the server driver does not drive). Microsoft ships it
-#                 only as a .run installer
-#                 (go.microsoft.com/fwlink/?linkid=874272), installed here
-#                 with DKMS and gridd.conf set for Azure licensing. Its module
+#                 only as a .run installer, installed here with DKMS and
+#                 gridd.conf set for Azure licensing. It runs as root, so one
+#                 release is pinned with its SHA-256. Its module
 #                 is unsigned, so such a node with Secure Boot on fails with a
 #                 message saying how to turn it off.
 #   1002  AMD     the amdgpu module of the Ubuntu kernel (signed by the kernel
@@ -54,9 +54,17 @@
     amd_rocm_keyring: /etc/apt/keyrings/amdrocm.gpg
     amd_rocm_release: "10.0"
     amd_smi_package: amdrocm-amdsmi{{ amd_rocm_release }}
-    # The GRID driver Microsoft publishes for its NV-series vGPUs; the link
-    # follows the release Azure supports now.
-    nvidia_grid_url: https://go.microsoft.com/fwlink/?linkid=874272
+    # The GRID driver Microsoft publishes for its NV-series vGPUs. Microsoft
+    # publishes no checksum for it; this one was computed from the file at the
+    # URL. To move to the release Azure supports now:
+    #   1. read the URL the link of Microsoft's documentation redirects to:
+    #      curl -sI 'https://go.microsoft.com/fwlink/?linkid=874272'
+    #      It should be on download.microsoft.com and be the DirLink of that
+    #      version in NvidiaGPU/resources.json of Azure/azhpc-extensions.
+    #   2. download that URL and run sha256sum on the file.
+    #   3. set both values here together, and try them on a node.
+    nvidia_grid_url: https://download.microsoft.com/download/a7cb6d36-3bbc-43d6-9e88-e0842e6f9ab9/NVIDIA-Linux-x86_64-595.91.07-grid-azure.run
+    nvidia_grid_sha256: 72056e38ee17d86606ebdb97594d01cd1fe64b1fbd7e1a888634fa959529ca0a
     nvidia_grid_installer: /var/tmp/aiapp-nvidia-grid.run
   tasks:
     - name: Wait for the node to accept the connection
@@ -398,6 +406,7 @@
             - name: Download the GRID driver
               ansible.builtin.get_url:
                 url: "{{ nvidia_grid_url }}"
+                checksum: "sha256:{{ nvidia_grid_sha256 }}"
                 dest: "{{ nvidia_grid_installer }}"
                 mode: "0755"
                 force: true
