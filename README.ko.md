@@ -105,6 +105,10 @@ compose 에 CB-Tumblebug 은 **들어 있지 않습니다.** 컨테이너는 이
 기본 계정(`default` / `default`)으로 찾습니다. 거기에 CB-Tumblebug 이 떠 있으면 `docker compose up -d` 만으로 다 연결됩니다.
 `curl localhost:8090/aiapp/status` 에 CB-Tumblebug 과 Semaphore 가 연결된 것으로 나옵니다.
 
+compose 는 카탈로그 수집에 쓸 Docker Hub 계정을 두는 OpenBao 도 띄웁니다. 그 이미지를 받을 수 없는 호스트에서는 `docker compose up`
+전체가 실패합니다. `.env` 에 `AIAPP_OPENBAO_PROFILE=off` 와 `AIAPP_VAULT_ADDR=` 를 넣으면 OpenBao 를 빼고 띄우고, 이미 떠 있는 것은
+`docker compose rm -sf openbao` 로 지웁니다.
+
 기본값은 믿을 수 있는 네트워크 안의 개발 호스트용입니다. Semaphore 는 `3001` 포트로 모든 인터페이스에 열리고 관리자는
 `admin` / `default` 입니다. 로그인한 사람은 배포 대상 노드에 playbook 을 돌릴 수 있으므로, 그 밖의 환경에서는 처음 띄우기 전에
 `.env` 에 `AIAPP_SEMAPHORE_PASSWORD` 를 넣습니다. 콘솔은 playbook 실행마다 붙는 Semaphore 링크를 콘솔을 연 호스트 이름으로
