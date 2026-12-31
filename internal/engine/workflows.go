@@ -20,6 +20,7 @@ const (
 	toolControlNode       = "control_node"
 	toolListModels        = "list_models"
 	toolListApps          = "list_apps"
+	toolListEndpoints     = "list_endpoints"
 	toolListRuntimes      = "list_runtimes"
 )
 
@@ -33,6 +34,7 @@ var appToolsUsed = []string{
 	toolGetDeploymentLogs,
 	toolGetModel,
 	toolListApps,
+	toolListEndpoints,
 	toolListModels,
 	toolListRuntimes,
 }

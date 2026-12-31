@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +26,7 @@ import (
 	"github.com/ish-hcc/ai-agent-proto/internal/mcpclient"
 	"github.com/ish-hcc/ai-agent-proto/internal/mcpserver"
 	"github.com/ish-hcc/ai-agent-proto/internal/model"
+	"github.com/ish-hcc/ai-agent-proto/internal/observation"
 	"github.com/ish-hcc/ai-agent-proto/internal/tools"
 )
 
@@ -278,6 +284,13 @@ func (f *fakeApp) registry() *tools.Registry {
 	registry.Add(f.tool("list_runtimes", tools.GradeRead, func(json.RawMessage) (any, error) {
 		return model.RuntimeProfileListResp{Runtimes: []model.RuntimeProfile{
 			{ID: "vllm", Image: "vllm/vllm-openai:v0.32.0"}, {ID: "ollama", Image: "ollama/ollama:0.34.0"}}}, nil
+	}))
+	registry.Add(f.tool("list_endpoints", tools.GradeRead, func(json.RawMessage) (any, error) {
+		at := target("vm1")
+		return model.EndpointListResp{Endpoints: []model.Endpoint{
+			{DeploymentID: "inf", Type: model.NodeDeployTypeInference, NsID: at.NsID, InfraID: at.InfraID, NodeID: at.NodeID, Available: true},
+			{DeploymentID: "app", Type: model.NodeDeployTypeApp, NsID: at.NsID, InfraID: at.InfraID, NodeID: at.NodeID, Available: true},
+		}}, nil
 	}))
 	// The engine never calls this one, so its card must not list it.
 	registry.Add(f.tool("list_node_deployments", tools.GradeRead, func(json.RawMessage) (any, error) {
@@ -830,8 +843,8 @@ func TestCardSaysNoLLM(t *testing.T) {
 		card.ServesFramework != "AI-App" || !card.DryRun {
 		t.Errorf("card identity = %+v", card)
 	}
-	// The fake AI-App publishes 10 tools; the engine calls 9 of them.
-	if !card.MCP.AppServer.Connected || card.MCP.AppServer.ToolCount != 10 || len(card.Tools.Uses) != 9 {
+	// The fake AI-App publishes 11 tools; the engine calls 10 of them.
+	if !card.MCP.AppServer.Connected || card.MCP.AppServer.ToolCount != 11 || len(card.Tools.Uses) != 10 {
 		t.Errorf("card mcp = %+v, uses %d", card.MCP, len(card.Tools.Uses))
 	}
 	for i, tool := range card.Tools.Uses {
@@ -916,6 +929,12 @@ func TestAppToolsUsedCoversEveryCall(t *testing.T) {
 	if _, err := e.snapshot(context.Background(), "ns-test", new(modelRequest("vm1"))); err != nil {
 		t.Fatalf("content of an approval: %v", err)
 	}
+	at := target("vm1")
+	pair := &applyRecord{applyReceipt: applyReceipt{Inference: applyStep{DeploymentID: "inf"}, Application: applyStep{DeploymentID: "app"}}}
+	if err := (&approvedApplies{engine: e}).requireServingPair(context.Background(), pair,
+		observation.Placement{Namespace: at.NsID, InfraID: at.InfraID, NodeID: at.NodeID}); err != nil {
+		t.Fatalf("serving pair of an approval: %v", err)
+	}
 
 	called := map[string]bool{}
 	for _, name := range fake.calledTools() {
@@ -928,6 +947,68 @@ func TestAppToolsUsedCoversEveryCall(t *testing.T) {
 		if !called[name] {
 			t.Errorf("appToolsUsed lists %s, which no workflow or lookup called", name)
 		}
+	}
+}
+
+// TestAppToolsUsedCoversEveryCallSite reads the tool name at every place the
+// engine calls AI-App, so that a call no test runs is found too.
+func TestAppToolsUsedCoversEveryCallSite(t *testing.T) {
+	toolArg := map[string]int{"callApp": 3, "listAll": 3, "call": 2, "invoke": 1}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	constants := map[string]string{}
+	var named []ast.Expr
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.ValueSpec:
+				for i, id := range n.Names {
+					if i < len(n.Values) {
+						if lit, ok := n.Values[i].(*ast.BasicLit); ok {
+							constants[id.Name] = strings.Trim(lit.Value, `"`)
+						}
+					}
+				}
+			case *ast.CallExpr:
+				fn := ""
+				switch f := n.Fun.(type) {
+				case *ast.Ident:
+					fn = f.Name
+				case *ast.SelectorExpr:
+					fn = f.Sel.Name
+				}
+				if i, ok := toolArg[fn]; ok && i < len(n.Args) {
+					named = append(named, n.Args[i])
+				}
+			}
+			return true
+		})
+	}
+
+	found := map[string]bool{}
+	for _, arg := range named {
+		id, ok := arg.(*ast.Ident)
+		if ok && id.Name == "tool" {
+			continue // the helpers pass on the name they were given
+		}
+		if !ok || constants[id.Name] == "" {
+			t.Errorf("%s: name the AI-App tool with a constant", fset.Position(arg.Pos()))
+			continue
+		}
+		found[constants[id.Name]] = true
+	}
+	if got := slices.Sorted(maps.Keys(found)); !slices.Equal(got, appToolsUsed) {
+		t.Errorf("the engine calls %v, appToolsUsed lists %v", got, appToolsUsed)
 	}
 }
 

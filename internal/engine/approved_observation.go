@@ -155,7 +155,7 @@ func (s *approvedApplies) requireServingPair(ctx context.Context, r *applyRecord
 	if err := app.Prepare(ctx); err != nil {
 		return errors.New("the serving placement could not be checked")
 	}
-	raw, err := callApp(ctx, app, place.Namespace, "list_endpoints", map[string]any{
+	raw, err := callApp(ctx, app, place.Namespace, toolListEndpoints, map[string]any{
 		"nsId": place.Namespace, "infraId": place.InfraID, "nodeId": place.NodeID,
 		"available": true, "limit": model.MaxPageLimit,
 	})
