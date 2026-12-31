@@ -757,7 +757,7 @@
   </div>
 
   <div class="panel">
-    <h3>노드별 작업 <span class="hint">같은 노드의 같은 작업 키는 나중 배포가 앞 배포를 바꿉니다</span></h3>
+    <h3>노드별 작업 <span class="hint">같은 노드의 같은 작업 키는 나중 배포가 앞 배포를 바꿉니다. dry-run 과 서비스를 띄우기 전에 실패한 배포는 빼고 봅니다</span></h3>
     <div id="mo-nodes"></div>
     <div class="note info" style="margin-top:14px">
       작업 키는 추론 서비스면 <code>ms-&lt;runtimeId&gt;</code>, 응용이면 <code>app-&lt;name&gt;</code> 이고,
@@ -2388,6 +2388,32 @@ function workKeyOf(n, d) {
   return { key: '-', derived: true };
 }
 
+/* decidesWorkKey reports whether node result n of deployment d decides what is
+   on its node under its work key, by the rule GET /endpoints takes: it is
+   pending or deploying there, or it started its service there, whether or not
+   it was taken down since. A dry run and a deployment that failed before that
+   left the service of the earlier deployment running. */
+function decidesWorkKey(n, d) {
+  if (d.dryRun || n.status === 'dry-run') return false;
+  if (n.status === 'pending' || n.status === 'deploying') return true;
+  return (n.steps || []).some((s) => s.playbook === 'compose-up.yml' || s.playbook === 'copy-and-run.yml');
+}
+
+/* currentWork gives, for every node and work key, the latest deployment that
+   decides it. The listing is newest first, so that is the first one seen. */
+function currentWork(deployments) {
+  const seen = new Map();
+  for (const d of deployments) {
+    for (const n of d.nodes || []) {
+      if (!decidesWorkKey(n, d)) continue;
+      const wk = workKeyOf(n, d);
+      const k = targetKey(n.target || {}) + '|' + wk.key;
+      if (!seen.has(k)) seen.set(k, { d, n, wk });
+    }
+  }
+  return [...seen.values()];
+}
+
 async function loadMonitor() {
   const r = await apiAll('/deployments', 'deployments');
   wire($('mo-wire'), r);
@@ -2401,17 +2427,7 @@ async function loadMonitor() {
   $('mo-stats').innerHTML = `<div class="stat"><div class="k">전체 배포</div><div class="v">${DEPS.length}</div></div>` +
     keys.map((k) => `<div class="stat"><div class="k">${depBadge(k)}</div><div class="v">${by[k]}</div></div>`).join('');
 
-  /* The listing is newest first, so the first deployment seen for a node and
-     work key is the one that holds the node folder now. */
-  const seen = new Map();
-  for (const d of DEPS) {
-    for (const n of d.nodes || []) {
-      const wk = workKeyOf(n, d);
-      const k = targetKey(n.target || {}) + '|' + wk.key;
-      if (!seen.has(k)) seen.set(k, { d, n, wk });
-    }
-  }
-  const rows = [...seen.values()];
+  const rows = currentWork(DEPS);
   $('mo-nodes').innerHTML = rows.length ? `<table>
     <tr><th>노드</th><th style="width:130px">작업 키</th><th>무엇</th><th style="width:96px">상태</th>
         <th>서비스 주소</th><th style="width:100px">배포</th><th style="width:170px">요청 시각</th></tr>
@@ -2420,10 +2436,10 @@ async function loadMonitor() {
       <td class="mono" style="font-size:12px">${esc(wk.key)}${wk.derived ? ' <span class="b b-mut">계산</span>' : ''}</td>
       <td class="mono" style="font-size:12px">${esc(whatOf(d.request))}</td>
       <td>${depBadge(n.status)}</td>
-      <td class="mono" style="font-size:12px">${esc(n.serviceUrl || '-')}</td>
+      <td class="mono" style="font-size:12px">${esc((n.status === 'running' && n.serviceUrl) || '-')}</td>
       <td><a class="link mono" style="font-size:12px" onclick="openDeployment(${jsq(d.id)})">${esc(String(d.id).slice(0, 8))}</a></td>
       <td style="font-size:12px;color:var(--ink-3)">${esc(fmtTime(d.createdAt))}</td>
-    </tr>`).join('')}</table>` : '<div class="empty">배포가 없습니다.</div>';
+    </tr>`).join('')}</table>` : '<div class="empty">노드에 올라간 배포가 없습니다.</div>';
 }
 
 /* ---------- 도구 ---------- */
