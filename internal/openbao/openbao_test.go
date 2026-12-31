@@ -7,8 +7,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -643,5 +646,31 @@ func TestAKVCallDoesNotHoldUpAnother(t *testing.T) {
 	close(release)
 	if err := <-slow; !errors.Is(err, ErrNotFound) {
 		t.Errorf("the slow ReadKV = %v, want its answer although Close was called", err)
+	}
+}
+
+// TestClientSendsNothingToAProxy runs itself again with a proxy in its
+// environment, which net/http reads once per process.
+func TestClientSendsNothingToAProxy(t *testing.T) {
+	if addr := os.Getenv("OPENBAO_TEST_ADDR"); addr != "" {
+		// Both calls end at once: the name does not resolve.
+		c := New(addr, &memKeys{})
+		_, _ = c.ReadKV(context.Background(), DockerHubPath)
+		_, _, _ = c.initialize(context.Background())
+		return
+	}
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestClientSendsNothingToAProxy$")
+	cmd.Env = append(os.Environ(), "OPENBAO_TEST_ADDR=http://openbao.invalid:8200", "HTTP_PROXY="+proxy.URL, "http_proxy="+proxy.URL)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if n := proxied.Load(); n != 0 {
+		t.Errorf("the proxy was sent %d requests, want none", n)
 	}
 }

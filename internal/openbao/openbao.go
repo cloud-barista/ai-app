@@ -131,12 +131,16 @@ type bringUp struct {
 // keys.
 func New(addr string, keys Keys) *Client {
 	life, stop := context.WithCancel(context.Background())
+	// OpenBao is asked directly whatever HTTP_PROXY says: the requests carry
+	// the unseal key, the root token and the secrets in plain text.
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
 	return &Client{
 		life:     life,
 		stop:     stop,
 		addr:     strings.TrimRight(addr, "/"),
-		http:     &http.Client{Timeout: 10 * time.Second},
-		initHTTP: &http.Client{},
+		http:     &http.Client{Timeout: 10 * time.Second, Transport: direct},
+		initHTTP: &http.Client{Transport: direct},
 		keys:     keys,
 	}
 }
