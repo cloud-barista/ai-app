@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ const (
 	removalDone
 	// removalRun runs compose-down on the node.
 	removalRun
+	// removalWait cannot be decided yet: a later deployment of the work key
+	// is in progress on the node and has not started its service.
+	removalWait
 )
 
 // Remove takes a deployment down from its nodes: on every node where its
@@ -55,14 +59,18 @@ const (
 // Only the latest deployment of a work key on a node is live there. A node
 // where a later deployment of the same work key replaced this one is marked
 // removed without running anything, and its note names the later deployment:
-// stopping the project would stop that deployment's containers.
+// stopping the project would stop that deployment's containers. While a later
+// deployment is in progress and has not started its service, it is not known
+// whether it will replace this one, and Remove is refused with ErrBusy.
 //
 // A node is also marked removed without running anything when the deployment
 // was a dry run or never started its service there. When no node needs
 // compose-down, or the service runs with dry run on, Remove returns the
 // finished record. Otherwise the record is returned removing and the nodes are
 // taken down in the background. A deployment still pending, deploying or
-// removing is refused with ErrBusy; one already removed is returned as it is.
+// removing is refused with ErrBusy; one already removed is returned as it is,
+// unless a node of it was left to a later deployment that then never started
+// its service: the containers of this one still run there, and are taken down.
 //
 // The ports the deployment opened in the security groups of its nodes are
 // left open: other workloads may share the groups.
@@ -74,8 +82,6 @@ func (s *Service) Remove(ctx context.Context, id string) (*model.NodeDeployment,
 	switch d.Status {
 	case model.NodeDeployPending, model.NodeDeployDeploying, model.NodeDeployRemoving:
 		return nil, fmt.Errorf("%w: deployment %s is %s; take it down once it ended", ErrBusy, id, d.Status)
-	case model.NodeDeployRemoved:
-		return s.Get(ctx, id)
 	}
 	place, err := placementFor(&d.Request)
 	if err != nil {
@@ -87,6 +93,9 @@ func (s *Service) Remove(ctx context.Context, id string) (*model.NodeDeployment,
 	runs := 0
 	for i := range d.Nodes {
 		actions[i], notes[i] = s.removalOf(d, i, place)
+		if actions[i] == removalWait {
+			return nil, fmt.Errorf("%w: %s", ErrBusy, notes[i])
+		}
 		if actions[i] == removalRun {
 			if s.opts.DryRun {
 				notes[i] = noteRemoveDryRunService
@@ -94,6 +103,10 @@ func (s *Service) Remove(ctx context.Context, id string) (*model.NodeDeployment,
 				runs++
 			}
 		}
+	}
+
+	if d.Status == model.NodeDeployRemoved && (runs == 0 || s.opts.DryRun) {
+		return s.Get(ctx, id)
 	}
 
 	now := time.Now().UTC()
@@ -153,26 +166,45 @@ func (s *Service) Remove(ctx context.Context, id string) (*model.NodeDeployment,
 }
 
 // removalOf decides what taking node idx of d down needs, and the note of a
-// node marked removed without running anything.
+// node marked removed without running anything, or why it has to wait.
 func (s *Service) removalOf(d *model.NodeDeployment, idx int, place placement) (removal, string) {
 	n := &d.Nodes[idx]
 	switch {
 	case n.Status == model.NodeDeployRemoved:
-		return removalKeep, ""
+		if d.DryRun || !leftToLater(n) || s.laterOn(d, n.Target, place.WorkKey, tookWorkKey) != "" {
+			return removalKeep, ""
+		}
+		return removalRun, ""
 	case d.DryRun || n.Status == model.NodeDeployDryRun:
 		return removalDone, noteRemoveDryRunDeployment
 	case !startedService(n):
 		return removalDone, noteRemoveNeverStarted
 	}
-	if later := s.laterOn(d, n.Target, place.WorkKey); later != "" {
+	if later := s.laterOn(d, n.Target, place.WorkKey, servesWorkKey); later != "" {
 		return removalDone, replacedNote(later)
+	}
+	if later := s.laterOn(d, n.Target, place.WorkKey, holdsWorkKey); later != "" {
+		return removalWait, fmt.Sprintf("deployment %s of the same work key is in progress on node %s; "+
+			"take this one down once that one ended", later, n.Target.Key())
 	}
 	return removalRun, ""
 }
 
+// leftToLater reports whether a removed node was left to a later deployment:
+// it started its service and compose-down was not run there.
+func leftToLater(n *model.NodeDeployResult) bool {
+	return startedService(n) && slices.ContainsFunc(n.Notes, func(note string) bool {
+		return strings.HasSuffix(note, replacedNoteEnd)
+	}) && !slices.ContainsFunc(n.Steps, func(st model.NodeDeployStep) bool {
+		return st.Playbook == PlaybookComposeDown && st.Status == semaphore.StatusSuccess
+	})
+}
+
+const replacedNoteEnd = " of the same work key replaced this one on the node later; " +
+	"its containers were left running"
+
 func replacedNote(later string) string {
-	return "deployment " + later + " of the same work key replaced this one on the node later; " +
-		"its containers were left running"
+	return "deployment " + later + replacedNoteEnd
 }
 
 // startedService reports whether a node got as far as starting its service:
@@ -187,11 +219,10 @@ func startedService(n *model.NodeDeployResult) bool {
 	return false
 }
 
-// laterOn returns a deployment created after d that holds work key on target,
-// or "" when there is none. A later deployment holds the work key while it is
-// pending or deploying there, and once it started its service there, unless it
-// was a dry run or has been taken down since.
-func (s *Service) laterOn(d *model.NodeDeployment, target model.NodeDeployTarget, workKey string) string {
+// laterOn returns a deployment of workKey created after d whose result on
+// target match accepts, or "" when there is none. Dry runs never count.
+func (s *Service) laterOn(d *model.NodeDeployment, target model.NodeDeployTarget, workKey string,
+	match func(*model.NodeDeployResult) bool) string {
 	key := target.Key()
 	for _, e := range s.store.List() {
 		if e.ID == d.ID || e.DryRun || !e.CreatedAt.After(d.CreatedAt) {
@@ -203,12 +234,25 @@ func (s *Service) laterOn(d *model.NodeDeployment, target model.NodeDeployTarget
 		}
 		for i := range e.Nodes {
 			n := &e.Nodes[i]
-			if n.Target.Key() == key && holdsWorkKey(n) {
+			if n.Target.Key() == key && match(n) {
 				return e.ID
 			}
 		}
 	}
 	return ""
+}
+
+// tookWorkKey reports whether node result n of a deployment that is not a dry
+// run took its work key over on its node: it started its service there, even if
+// it has been taken down since.
+func tookWorkKey(n *model.NodeDeployResult) bool {
+	return n.Status != model.NodeDeployDryRun && startedService(n)
+}
+
+// servesWorkKey reports whether node result n of a deployment that is not a
+// dry run started its service on its node and has not been taken down since.
+func servesWorkKey(n *model.NodeDeployResult) bool {
+	return holdsWorkKey(n) && startedService(n)
 }
 
 // holdsWorkKey reports whether node result n of a deployment that is not a
@@ -289,7 +333,8 @@ func (s *Service) removeNode(ctx context.Context, id string, idx int, place plac
 
 	// The check for a later deployment is made again under the lock that
 	// deployments of the work key take before they run, so that one started
-	// meanwhile is not taken down with this one.
+	// meanwhile is not taken down with this one. One still waiting for the
+	// lock finds the node free.
 	s.setPhase(id, idx, PhaseWaitingNodeLock)
 	unlock, err := s.locks.lock(ctx, target.Key()+" "+place.WorkKey)
 	if err != nil {
@@ -298,7 +343,7 @@ func (s *Service) removeNode(ctx context.Context, id string, idx int, place plac
 	}
 	defer unlock()
 	s.setPhase(id, idx, PhaseReadingNode)
-	if later := s.laterOn(d, target, place.WorkKey); later != "" {
+	if later := s.laterOn(d, target, place.WorkKey, servesWorkKey); later != "" {
 		s.finishRemoval(id, idx, model.NodeDeployRemoved, "", replacedNote(later))
 		logger.Info().Str("laterDeploymentId", later).Msg("Left the node to a later deployment")
 		return

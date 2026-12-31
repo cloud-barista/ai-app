@@ -264,7 +264,8 @@ func deleteDeploymentTool(svc *nodedeploy.Service) Tool {
 			"left running and marked removed with a note naming the later deployment. Returns the record with status " +
 			"removing; follow it with get_deployment until it is removed or remove-failed. Nothing needs running, and " +
 			"the record comes back removed at once, for a dry-run deployment or nodes where the service never started. " +
-			"A deployment still pending or deploying is refused. With dry run on, nothing is sent and the nodes keep " +
+			"A deployment still pending or deploying is refused, and so is one whose work key a later deployment is " +
+			"deploying to a node of it right now. With dry run on, nothing is sent and the nodes keep " +
 			"their status with a note.",
 		InputSchema: object(map[string]any{
 			"id": stringProp("Deployment id returned by create_deployment"),

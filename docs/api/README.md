@@ -271,7 +271,7 @@ Swagger UI: `http://<AI-App 호스트>:8090/aiapp/api/index.html`. 모든 필드
 | `400` | 요청 형식이 틀림 (필드 누락, 이름 규칙 위반, `targets[].sshUser` 규칙 위반, env 이름·값 규칙 위반, 숫자가 아닌 포트) |
 | `401` | 토큰 없음·틀림 |
 | `404` | 없는 모델·아티팩트·런타임·응용·배포, `POST /deployments` 의 대상 노드가 CB-Tumblebug 에 없음 (메시지에 `nsId/infraId/nodeId`) |
-| `409` | 아직 진행 중(`pending`·`deploying`)이거나 내리는 중(`removing`)인 배포를 `DELETE` |
+| `409` | 아직 진행 중(`pending`·`deploying`)이거나 내리는 중(`removing`)인 배포를 `DELETE`. 같은 작업 키의 더 새 배포가 그 노드에서 진행 중이고 아직 서비스를 띄우기 전일 때도 같음(새 배포가 끝난 뒤 다시 부름) |
 | `413` | 응용 업로드가 상한(`AIAPP_APP_UPLOAD_MAX_BYTES`, 기본 256 MiB)을 넘음 |
 | `422` | `kind: k8s` 대상(자리만 있음), 그 런타임이 못 읽는 아티팩트 |
 | `500` | 기록·파일 저장 실패, 추천 구현이 카탈로그에 없는 후보를 돌려줌 |
